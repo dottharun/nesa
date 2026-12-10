@@ -23,7 +23,7 @@ picom --backend xrender >/dev/null 2>&1 & PC=$!
 sleep 0.4
 
 T0=$(date +%s%N)
-python3 "$ROOT/ui/nesa.py" 2>"$OUT/app.err" & APP=$!
+python3 "$ROOT/ui/nesa.py" >"$OUT/app.err" 2>&1 & APP=$!  # stdout: web page console
 W=
 for _ in $(seq 1 60); do W=$(xdotool search --name '^nesa-bubble$' 2>/dev/null | head -1); [ -n "$W" ] && break; sleep 0.05; done
 echo "bubble visible after $(( ($(date +%s%N)-T0)/1000000 )) ms"
@@ -84,12 +84,22 @@ check "click copies session id" 'echo "$SID" | grep -Eq "^[0-9a-f]{8}-[0-9a-f]{4
 xdotool key ctrl+a BackSpace
 
 if [ "${NESA_E2E_PROMPT:-0}" = 1 ]; then
-  xdotool type --delay 8 'reply with exactly: pong'
+  # tool call + rich markdown: exercises groups, tables, code, mermaid, links
+  xdotool type --delay 4 'Run the bash command: echo nesa-e2e. Then reply with: a 2x3 markdown table, a bold word, a horizontal rule, a python code block, a mermaid flowchart A-->B, and the link https://example.com'
   xdotool key Return
-  sleep 15
+  F=""
+  for _ in $(seq 1 180); do
+    F=$(ls ~/.pi/agent/sessions/*/*_"$SID".jsonl 2>/dev/null | head -1)
+    [ -n "$F" ] && grep -q '"stopReason":"stop"' "$F" && break
+    sleep 0.5
+  done
+  sleep 2  # let the page render the final message and diagram
   import -window root "$OUT/4-answer.png"
   echo "      answer screenshot: $OUT/4-answer.png"
-  check "session file exists for copied id (pi --session $SID)" 'ls ~/.pi/agent/sessions/*/*_"$SID".jsonl >/dev/null 2>&1'
+  check "session file exists for copied id (pi --session $SID)" '[ -n "$F" ]'
+  check "run finished" 'grep -q "\"stopReason\":\"stop\"" "$F"'
+  check "tool ran" 'grep -q "nesa-e2e" "$F"'
+  check "no page JS errors" '! grep -q "CONSOLE JS ERROR" "$OUT/app.err"'
 fi
 
 xdotool key Escape; sleep 0.3

@@ -40,7 +40,7 @@ CSS = b"""
 window.nesa { background: transparent; }
 .card {
   margin: 6px;
-  background-color: rgba(24, 25, 32, 0.97);
+  background-color: rgb(24, 25, 32);  /* = transcript.BG */
   border-radius: 18px;
   border: 1px solid rgba(255, 255, 255, 0.07);
 }
@@ -57,37 +57,7 @@ window.nesa { background: transparent; }
   color: #9a9db0; min-width: 24px; min-height: 24px; padding: 2px; border-radius: 12px;
 }
 .iconbtn:hover { background-color: rgba(255,255,255,0.08); color: #ffffff; }
-.msgs { background: transparent; padding: 4px 12px 8px 12px; }
-.msgs scrollbar { background: transparent; border: none; }
-.user, .assistant {
-  border-radius: 14px; padding: 8px 12px; color: #e8e8ee; font-size: 10.5pt;
-}
-.user { background-color: #3d4f8f; }
-.user textview, .user textview text, .assistant textview, .assistant textview text,
-.custom textview, .custom textview text { background-color: transparent; color: inherit; }
-.user textview text selection, .assistant textview text selection, .custom textview text selection {
-  background-color: rgba(140, 155, 255, 0.35);
-}
-.assistant { background-color: #262833; }
-.custom { border-radius: 14px; padding: 6px 12px; color: #b8bbcc; background-color: #1f2029; }
-.note, .status { color: #6f7387; font-size: 8.5pt; }
-.status { padding: 0 18px 6px 18px; }
-.group, .divider { color: #7d8094; }
-.group > title, .divider > title { padding: 0 4px; }
-.group-title { color: #7d8094; font-size: 8.5pt; font-family: monospace; }
-.group-title.group-failed { color: #e7a07a; }
-.divider-title { color: #7d8094; font-size: 8.5pt; }
-.group-body { padding: 4px 0 2px 16px; border-left: 1px solid rgba(255,255,255,0.08); margin-left: 6px; }
-.step-head { color: #8a8fb0; font-size: 8.5pt; font-family: monospace; }
-.step-head.step-failed { color: #e7a07a; }
-.step-body { color: #8c8fa0; font-size: 8.5pt; font-family: monospace; }
-.errorcard {
-  border-radius: 12px; padding: 8px 12px;
-  background-color: rgba(224, 96, 106, 0.12); border: 1px solid rgba(224, 96, 106, 0.35);
-}
-.errtitle { color: #ff9a9a; font-weight: 700; font-size: 9pt; }
-.errtext { color: #f0c4c4; font-size: 9pt; font-family: monospace; }
-.hint { color: #5d6073; font-size: 9pt; }
+.status { color: #6f7387; font-size: 8.5pt; padding: 0 18px 6px 18px; }
 .inputbox {
   background-color: #20212b; border-radius: 14px; margin: 0 12px 12px 12px;
   padding: 8px 10px; border: 1px solid rgba(255,255,255,0.06);
@@ -453,19 +423,9 @@ class Chat(Gtk.Window):
         card.pack_start(hdr_ev, False, False, 0)
 
         # messages
-        self.scroll = Gtk.ScrolledWindow()
-        self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.msgs = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        self.msgs.get_style_context().add_class("msgs")
-        self.msgs.set_valign(Gtk.Align.END)
-        self.scroll.add(self.msgs)
-        card.pack_start(self.scroll, True, True, 0)
-        self.transcript = Transcript(self.msgs, self.scroll)
-
-        self.hint = Gtk.Label(label="Ask anything. Enter sends, Shift+Enter adds a line, Esc hides.")
-        self.hint.get_style_context().add_class("hint")
-        self.hint.set_line_wrap(True)
-        self.msgs.pack_start(self.hint, False, False, 0)
+        # messages: a web view (markdown, tables, code, mermaid), see transcript.py
+        self.transcript = Transcript()
+        card.pack_start(self.transcript.view, True, True, 0)
 
         # input
         ib = Gtk.Box(spacing=8)
@@ -531,12 +491,11 @@ class Chat(Gtk.Window):
         pt = self.font_pt
         small = max(FONT_MIN - 1, pt - 2)
         css = (
-            f".user, .user textview, .assistant, .assistant textview, .inputbox textview, .inputbox textview text {{ font-size: {pt}pt; }}\n"
-            f".custom, .custom textview {{ font-size: {pt - 1}pt; }}\n"
-            f".note, .status, .hint, .group-title, .step-head, .step-body, .errtitle, .errtext,"
-            f" .divider-title {{ font-size: {small}pt; }}\n"
+            f".inputbox textview, .inputbox textview text {{ font-size: {pt}pt; }}\n"
+            f".status {{ font-size: {small}pt; }}\n"
         )
         self.zoom_css.load_from_data(css.encode())
+        self.transcript.set_zoom(pt / FONT_PT)
 
     # -- placement --------------------------------------------------------------------
     def place_near(self, bubble):
@@ -591,8 +550,6 @@ class Chat(Gtk.Window):
         if not text:
             return
         buf.set_text("")
-        if self.hint.get_parent():
-            self.msgs.remove(self.hint)
         self.transcript.echo_user(text)
         self.app.backend.send({"type": "prompt", "text": text})
 
