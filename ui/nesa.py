@@ -416,8 +416,15 @@ class Chat(Gtk.Window):
         hdr.pack_start(titles, True, True, 0)
         close = Gtk.Button(label="✕")
         close.get_style_context().add_class("iconbtn")
+        close.set_valign(Gtk.Align.CENTER)
         close.connect("clicked", lambda *_: self.hide())
         hdr.pack_end(close, False, False, 0)
+        new = Gtk.Button(label="+")
+        new.get_style_context().add_class("iconbtn")
+        new.set_tooltip_text("New chat")
+        new.set_valign(Gtk.Align.CENTER)
+        new.connect("clicked", lambda *_: self.app.new_chat())
+        hdr.pack_end(new, False, False, 0)
         hdr_ev.add(hdr)
         make_draggable(self, hdr_ev)
         card.pack_start(hdr_ev, False, False, 0)
@@ -458,6 +465,16 @@ class Chat(Gtk.Window):
         self._apply_zoom()
 
     # -- session id -------------------------------------------------------------------
+    def reset(self):
+        """Back to a blank chat while a fresh backend starts."""
+        self.on_backend({"type": "busy", "busy": False})
+        self.session_id = None
+        self.sid_lbl.set_text("session …")
+        self.sid_ev.set_tooltip_text(None)
+        self.model_lbl.set_text("starting pi...")
+        self.transcript.reset()
+        self.input.grab_focus()
+
     def set_session(self, sid):
         self.session_id = sid
         self.sid_lbl.set_text(sid)
@@ -476,7 +493,7 @@ class Chat(Gtk.Window):
 
         def restore():
             ctx.remove_class("copied")
-            self.sid_lbl.set_text(self.session_id)
+            self.sid_lbl.set_text(self.session_id or "session …")
             return False
 
         GLib.timeout_add(900, restore)
@@ -604,6 +621,14 @@ class App:
         if msg.get("type") == "busy":
             self.bubble.set_busy(msg["busy"])
         self.chat.on_backend(msg)
+
+    def new_chat(self):
+        """Fresh pi session: start a new backend, let the old one dispose its session and exit."""
+        old = self.backend
+        old.stop(lambda: None)  # detaches its messages right away
+        self.bubble.set_busy(False)
+        self.chat.reset()
+        self.backend = Backend(self._on_backend)
 
     def toggle_chat(self):
         if self.chat.get_visible():

@@ -34,6 +34,7 @@ class Transcript:
         self.busy = False    # a call is running in the page
         self.history = []    # every non-live call, replayed if the web process dies
         self.ready = False
+        self.gen = 0         # bumped on reset; drops callbacks from the old page
         cm = WebKit2.UserContentManager()
         cm.register_script_message_handler("nesa")
         cm.connect("script-message-received::nesa", self._on_message)
@@ -67,13 +68,15 @@ class Transcript:
         if self.ready and not self.busy and self.out:
             self.busy = True
             js = self.out.popleft()[1]
-            self.view.evaluate_javascript(js, -1, None, None, None, self._done)
+            self.view.evaluate_javascript(js, -1, None, None, None, self._done, self.gen)
 
-    def _done(self, view, res):
+    def _done(self, view, res, gen):
         try:
             view.evaluate_javascript_finish(res)
         except Exception as e:  # noqa: BLE001 - the page reports its own errors; keep going
             sys.stderr.write(f"transcript call failed: {e}\n")
+        if gen != self.gen:
+            return
         self.busy = False
         self._pump()
 
@@ -91,6 +94,14 @@ class Transcript:
 
     def error(self, title, text):
         self._call("error", title, text)
+
+    def reset(self):
+        """Empty transcript (new chat): reload the page, forget history and pending calls."""
+        self.gen += 1
+        self.ready = self.busy = False
+        self.history = []
+        self.out = deque()
+        self.view.reload()
 
     def set_zoom(self, level):
         self.view.set_zoom_level(level)

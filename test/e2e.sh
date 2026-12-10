@@ -83,6 +83,21 @@ echo "      clipboard: $SID"
 check "click copies session id" 'echo "$SID" | grep -Eq "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"'
 xdotool key ctrl+a BackSpace
 
+# new chat: "+" left of the close button starts a fresh session
+eval "$(xdotool getwindowgeometry --shell "$C")"
+xdotool mousemove $((X+WIDTH-6-14-24-8-12)) $((Y+6+12+14)) click 1; sleep 0.3
+import -window root "$OUT/3b-newchat.png"
+SID2=$SID
+for _ in $(seq 1 40); do
+  sleep 0.5
+  xdotool mousemove $((X+6+16+60)) $((Y+6+12+11)) click 1; sleep 0.1
+  SID2=$(xclip -o -selection clipboard 2>/dev/null)
+  [ "$SID2" != "$SID" ] && break
+done
+echo "      new chat session: $SID2"
+check "new chat gives a new session id" '[ "$SID2" != "$SID" ] && echo "$SID2" | grep -Eq "^[0-9a-f-]{36}$"'
+SID=$SID2
+
 if [ "${NESA_E2E_PROMPT:-0}" = 1 ]; then
   # tool call + rich markdown: exercises groups, tables, code, mermaid, links
   xdotool type --delay 4 'Run the bash command: echo nesa-e2e. Then reply with: a 2x3 markdown table, a bold word, a horizontal rule, a python code block, a mermaid flowchart A-->B, and the link https://example.com'

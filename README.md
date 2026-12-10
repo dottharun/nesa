@@ -28,6 +28,7 @@ Running `just start` twice won't give you two bubbles. The second call does noth
 | drag chat edges / corners | resize the chat |
 | Ctrl+= / Ctrl+- / Ctrl+0 | font bigger / smaller / reset |
 | click the session id (next to "nesa") | copy it; `pi --session <id>` from `~/personal/nesa-works` opens the same session in the CLI |
+| + (header, next to ✕) | new chat: fresh pi session, old one is saved and closed |
 | Enter | send |
 | Shift+Enter | new line |
 | Esc / ✕ | hide chat (the conversation stays) |
