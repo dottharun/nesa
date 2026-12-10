@@ -1,0 +1,674 @@
+#!/usr/bin/env python3
+"""nesa: floating pi assistant for X11 (i3 + picom).
+
+bubble (draggable, always visible) --click--> chat card --JSONL--> backend/agent.mjs (pi SDK)
+"""
+
+import json
+import math
+import os
+import signal
+import sys
+import warnings
+
+import cairo
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
+
+from transcript import Transcript  # noqa: E402
+
+# set_wmclass is deprecated but is the only way to set WM_CLASS, which i3 rules match on.
+warnings.filterwarnings("ignore", category=DeprecationWarning, message=".*set_wmclass.*")
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BACKEND = os.path.join(ROOT, "backend", "agent.mjs")
+
+BUBBLE = 56          # px, bubble diameter
+DRAG_SLOP = 4        # px of motion before a press becomes a drag
+CHAT_W, CHAT_H = 412, 552   # includes GRIP margin on each side
+CHAT_MIN_W, CHAT_MIN_H = 300, 260
+GAP = 10             # px between bubble and chat card
+GRIP = 6             # px transparent margin around the card that resizes the chat
+EDGE = 10            # px from the window edge that counts as an edge (grip + a bit of card)
+FONT_PT, FONT_MIN, FONT_MAX = 10.5, 7.0, 24.0
+
+CSS = b"""
+window.nesa { background: transparent; }
+.card {
+  margin: 6px;
+  background-color: rgba(24, 25, 32, 0.97);
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+.header { padding: 12px 14px 8px 16px; }
+.title { color: #f1f1f4; font-weight: 700; font-size: 13pt; }
+.model { color: #7d8094; font-size: 8.5pt; }
+.sid { border-radius: 6px; padding: 1px 6px; }
+.sid label { color: #8a8fb0; font-family: monospace; font-size: 8.5pt; }
+.sid:hover { background-color: rgba(255,255,255,0.08); }
+.sid:hover label { color: #e0e3ff; }
+.sid.copied label { color: #8fe3a5; }
+.iconbtn {
+  background: transparent; border: none; box-shadow: none;
+  color: #9a9db0; min-width: 24px; min-height: 24px; padding: 2px; border-radius: 12px;
+}
+.iconbtn:hover { background-color: rgba(255,255,255,0.08); color: #ffffff; }
+.msgs { background: transparent; padding: 4px 12px 8px 12px; }
+.msgs scrollbar { background: transparent; border: none; }
+.user, .assistant {
+  border-radius: 14px; padding: 8px 12px; color: #e8e8ee; font-size: 10.5pt;
+}
+.user { background-color: #3d4f8f; }
+.user textview, .user textview text, .assistant textview, .assistant textview text,
+.custom textview, .custom textview text { background-color: transparent; color: inherit; }
+.user textview text selection, .assistant textview text selection, .custom textview text selection {
+  background-color: rgba(140, 155, 255, 0.35);
+}
+.assistant { background-color: #262833; }
+.custom { border-radius: 14px; padding: 6px 12px; color: #b8bbcc; background-color: #1f2029; }
+.note, .status { color: #6f7387; font-size: 8.5pt; }
+.status { padding: 0 18px 6px 18px; }
+.group, .divider { color: #7d8094; }
+.group > title, .divider > title { padding: 0 4px; }
+.group-title { color: #7d8094; font-size: 8.5pt; font-family: monospace; }
+.group-title.group-failed { color: #e7a07a; }
+.divider-title { color: #7d8094; font-size: 8.5pt; }
+.group-body { padding: 4px 0 2px 16px; border-left: 1px solid rgba(255,255,255,0.08); margin-left: 6px; }
+.step-head { color: #8a8fb0; font-size: 8.5pt; font-family: monospace; }
+.step-head.step-failed { color: #e7a07a; }
+.step-body { color: #8c8fa0; font-size: 8.5pt; font-family: monospace; }
+.errorcard {
+  border-radius: 12px; padding: 8px 12px;
+  background-color: rgba(224, 96, 106, 0.12); border: 1px solid rgba(224, 96, 106, 0.35);
+}
+.errtitle { color: #ff9a9a; font-weight: 700; font-size: 9pt; }
+.errtext { color: #f0c4c4; font-size: 9pt; font-family: monospace; }
+.hint { color: #5d6073; font-size: 9pt; }
+.inputbox {
+  background-color: #20212b; border-radius: 14px; margin: 0 12px 12px 12px;
+  padding: 8px 10px; border: 1px solid rgba(255,255,255,0.06);
+}
+.inputbox textview, .inputbox textview text { background: transparent; color: #ececf1; font-size: 10.5pt; }
+/* adw-gtk3 draws a dark caret, invisible on this background */
+.inputbox textview text { caret-color: #c9d1ff; -gtk-secondary-caret-color: #c9d1ff; }
+.send {
+  background-image: none;
+  background-color: #6c7cff; color: white; border: none; box-shadow: none;
+  border-radius: 12px; min-width: 30px; min-height: 30px; padding: 0;
+}
+.send:hover { background-color: #8190ff; }
+.send.stop { background-color: #e0606a; }
+"""
+
+
+def rgba_window(win):
+    """Give a toplevel a transparent background so rounded shapes show through (needs a compositor)."""
+    visual = win.get_screen().get_rgba_visual()
+    if visual is not None:
+        win.set_visual(visual)
+    win.set_app_paintable(True)
+    win.get_style_context().add_class("nesa")
+
+
+def make_draggable(win, handle, on_click=None):
+    """Move `win` by dragging `handle`. A press without motion counts as a click.
+
+    Moves with win.move() instead of _NET_WM_MOVERESIZE: i3 honors client moves of floating windows.
+    """
+    state = {"press": None}
+
+    def press(_w, ev):
+        if ev.button != 1:
+            return False
+        x, y = win.get_position()
+        state["press"] = (ev.x_root, ev.y_root, x, y, False)
+        return True
+
+    def motion(_w, ev):
+        p = state["press"]
+        if p is None:
+            return False
+        rx, ry, wx, wy, dragging = p
+        dx, dy = ev.x_root - rx, ev.y_root - ry
+        if not dragging and math.hypot(dx, dy) < DRAG_SLOP:
+            return True
+        state["press"] = (rx, ry, wx, wy, True)
+        win.move(int(wx + dx), int(wy + dy))
+        return True
+
+    def release(_w, ev):
+        p = state["press"]
+        state["press"] = None
+        if p is None or ev.button != 1:
+            return False
+        if not p[4] and on_click:
+            on_click()
+        return True
+
+    handle.add_events(
+        Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.POINTER_MOTION_MASK
+    )
+    handle.connect("button-press-event", press)
+    handle.connect("motion-notify-event", motion)
+    handle.connect("button-release-event", release)
+
+
+_CURSORS = {
+    "t": "n-resize", "b": "s-resize", "l": "w-resize", "r": "e-resize",
+    "tl": "nw-resize", "tr": "ne-resize", "bl": "sw-resize", "br": "se-resize",
+}
+
+
+def make_resizable(win, frame, min_w, min_h):
+    """Resize `win` by dragging within EDGE px of its border. `frame` must be an EventBox filling the window.
+
+    Only events on the frame's own GdkWindow count: windowed children (text view, header) keep theirs.
+    Manual move/resize, same reason as make_draggable.
+    """
+    state = {"press": None}
+
+    def edge_at(ev):
+        if ev.window != frame.get_window():
+            return ""
+        w, h = win.get_size()
+        v = "t" if ev.y < EDGE else "b" if ev.y > h - EDGE else ""
+        hz = "l" if ev.x < EDGE else "r" if ev.x > w - EDGE else ""
+        return v + hz
+
+    def set_cursor(edge):
+        gw = frame.get_window()
+        if gw is not None:
+            gw.set_cursor(Gdk.Cursor.new_from_name(gw.get_display(), _CURSORS[edge]) if edge else None)
+
+    def press(_w, ev):
+        edge = edge_at(ev)
+        if ev.button != 1 or not edge:
+            return False
+        x, y = win.get_position()
+        w, h = win.get_size()
+        state["press"] = (edge, ev.x_root, ev.y_root, x, y, w, h)
+        return True
+
+    def motion(_w, ev):
+        p = state["press"]
+        if p is None:
+            set_cursor(edge_at(ev))
+            return False
+        edge, rx, ry, x, y, w, h = p
+        dx, dy = int(ev.x_root - rx), int(ev.y_root - ry)
+        nx, ny, nw, nh = x, y, w, h
+        if "r" in edge:
+            nw = max(min_w, w + dx)
+        if "l" in edge:
+            nw = max(min_w, w - dx)
+            nx = x + w - nw
+        if "b" in edge:
+            nh = max(min_h, h + dy)
+        if "t" in edge:
+            nh = max(min_h, h - dy)
+            ny = y + h - nh
+        if (nx, ny) != (x, y):
+            win.move(nx, ny)
+        win.resize(nw, nh)
+        return True
+
+    def release(_w, ev):
+        if state["press"] is None or ev.button != 1:
+            return False
+        state["press"] = None
+        return True
+
+    frame.add_events(
+        Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK
+        | Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK
+    )
+    frame.connect("button-press-event", press)
+    frame.connect("motion-notify-event", motion)
+    frame.connect("button-release-event", release)
+    frame.connect("leave-notify-event", lambda *_: state["press"] is None and set_cursor(""))
+
+
+# --- backend ----------------------------------------------------------------------------
+
+class Backend:
+    """Owns the node process running the pi SDK. Line-delimited JSON both ways."""
+
+    def __init__(self, on_message):
+        self.on_message = on_message
+        self.proc = Gio.Subprocess.new(
+            ["node", BACKEND],
+            Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE,
+        )
+        self.stdin = self.proc.get_stdin_pipe()
+        self.stdout = Gio.DataInputStream.new(self.proc.get_stdout_pipe())
+        self.stdout.set_newline_type(Gio.DataStreamNewlineType.LF)
+        self._read()
+
+    def _read(self):
+        self.stdout.read_line_async(GLib.PRIORITY_DEFAULT, None, self._on_line)
+
+    def _on_line(self, stream, res):
+        try:
+            line, _ = stream.read_line_finish_utf8(res)
+        except GLib.Error as e:
+            self.on_message({"type": "error", "message": f"backend read failed: {e.message}"})
+            return
+        if line is None:  # EOF: backend died
+            self.on_message({"type": "dead"})
+            return
+        try:
+            self.on_message(json.loads(line))
+        except json.JSONDecodeError:
+            pass
+        self._read()
+
+    def send(self, msg):
+        data = (json.dumps(msg) + "\n").encode()
+        try:
+            self.stdin.write_all(data, None)
+        except GLib.Error as e:
+            self.on_message({"type": "error", "message": f"backend write failed: {e.message}"})
+
+    def stop(self, done):
+        """Close stdin (backend disposes the session on EOF), call done() once it exits; kill after 1.5s."""
+        self.on_message = lambda _m: None
+        self.proc.wait_async(None, lambda *_: done())
+        try:
+            self.stdin.close(None)
+        except GLib.Error:
+            pass
+        GLib.timeout_add(1500, lambda: (self.proc.force_exit(), False)[1])
+
+
+# --- bubble -----------------------------------------------------------------------------
+
+class Bubble(Gtk.Window):
+    def __init__(self, app):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL, title="nesa-bubble")
+        self.app = app
+        self.busy = False
+        self.phase = 0.0
+        rgba_window(self)
+        self.set_wmclass("nesa", "Nesa")
+        self.set_decorated(False)
+        self.set_resizable(False)
+        self.set_default_size(BUBBLE, BUBBLE)
+        self.set_size_request(BUBBLE, BUBBLE)
+        self.set_type_hint(Gdk.WindowTypeHint.UTILITY)  # i3 floats utility windows
+        self.set_skip_taskbar_hint(True)
+        self.set_skip_pager_hint(True)
+        self.set_keep_above(True)
+        self.set_accept_focus(False)
+        self.stick()  # i3 maps _NET_WM_STATE_STICKY to sticky
+
+        area = Gtk.DrawingArea()
+        area.connect("draw", self._draw)
+        self.area = area
+        self.add(area)
+        make_draggable(self, area, on_click=app.toggle_chat)
+        area.connect("button-press-event", self._menu)
+        # i3 enforces floating_minimum_size (75x50 by default), so the window can be wider than the
+        # bubble. Only the bubble square takes clicks; the rest is click-through.
+        self.connect("realize", lambda w: w.input_shape_combine_region(
+            cairo.Region(cairo.RectangleInt(0, 0, BUBBLE, BUBBLE))))
+
+        geo = Gdk.Display.get_default().get_primary_monitor() or Gdk.Display.get_default().get_monitor(0)
+        r = geo.get_workarea()
+        self.move(r.x + r.width - BUBBLE - 28, r.y + r.height - BUBBLE - 28)
+
+    def set_busy(self, busy):
+        self.busy = busy
+        if busy:
+            GLib.timeout_add(33, self._tick)
+        self.area.queue_draw()
+
+    def _tick(self):
+        self.phase += 0.12
+        self.area.queue_draw()
+        return self.busy
+
+    def _menu(self, _w, ev):
+        if ev.button != 3:
+            return False
+        m = Gtk.Menu()
+        for label, fn in (("Open chat", self.app.toggle_chat), ("Quit nesa", self.app.quit)):
+            item = Gtk.MenuItem(label=label)
+            item.connect("activate", lambda _i, f=fn: f())
+            m.append(item)
+        m.show_all()
+        m.popup_at_pointer(ev)
+        return True
+
+    def _draw(self, _w, cr):
+        cr.set_operator(cairo.OPERATOR_CLEAR)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+        c = BUBBLE / 2
+        rad = c - 3
+
+        # soft drop shadow
+        for i, a in ((3, 0.10), (2, 0.14), (1, 0.18)):
+            cr.arc(c, c + 1.5, rad + i * 0.6, 0, 2 * math.pi)
+            cr.set_source_rgba(0, 0, 0, a)
+            cr.fill()
+
+        g = cairo.LinearGradient(0, 0, BUBBLE, BUBBLE)
+        g.add_color_stop_rgb(0, 0.47, 0.53, 1.0)
+        g.add_color_stop_rgb(1, 0.62, 0.36, 0.95)
+        cr.arc(c, c, rad, 0, 2 * math.pi)
+        cr.set_source(g)
+        cr.fill()
+
+        # inner highlight
+        hl = cairo.RadialGradient(c - 8, c - 10, 2, c, c, rad)
+        hl.add_color_stop_rgba(0, 1, 1, 1, 0.28)
+        hl.add_color_stop_rgba(1, 1, 1, 1, 0.0)
+        cr.arc(c, c, rad, 0, 2 * math.pi)
+        cr.set_source(hl)
+        cr.fill()
+
+        if self.busy:
+            cr.set_line_width(2.5)
+            cr.set_source_rgba(1, 1, 1, 0.9)
+            cr.arc(c, c, rad - 5, self.phase, self.phase + 1.6)
+            cr.stroke()
+        else:
+            # three dots: "talk to me"
+            cr.set_source_rgba(1, 1, 1, 0.95)
+            for dx in (-8, 0, 8):
+                cr.arc(c + dx, c, 2.6, 0, 2 * math.pi)
+                cr.fill()
+        return False
+
+
+# --- chat card --------------------------------------------------------------------------
+
+class Chat(Gtk.Window):
+    def __init__(self, app):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL, title="nesa")
+        self.app = app
+        self.busy = False
+        self.session_id = None
+        self.font_pt = FONT_PT
+        self.zoom_css = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), self.zoom_css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1
+        )
+        rgba_window(self)
+        self.set_wmclass("nesa", "Nesa")
+        self.set_decorated(False)
+        self.set_default_size(CHAT_W, CHAT_H)
+        self.set_type_hint(Gdk.WindowTypeHint.DIALOG)  # floats in i3, takes keyboard focus
+        self.set_skip_taskbar_hint(True)
+        self.set_keep_above(True)
+        self.stick()
+        self.connect("delete-event", lambda *_: (self.hide(), True)[1])
+        self.connect("key-press-event", self._on_key)
+
+        # frame: fills the window; its GRIP margin around the card is the resize handle
+        frame = Gtk.EventBox()
+        self.add(frame)
+        make_resizable(self, frame, CHAT_MIN_W, CHAT_MIN_H)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        card.get_style_context().add_class("card")
+        frame.add(card)
+
+        # header: drag handle
+        hdr_ev = Gtk.EventBox()
+        hdr = Gtk.Box(spacing=8)
+        hdr.get_style_context().add_class("header")
+        titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        title_row = Gtk.Box(spacing=8)
+        t = Gtk.Label(label="nesa", xalign=0)
+        t.get_style_context().add_class("title")
+        title_row.pack_start(t, False, False, 0)
+        # session id chip: click copies it, for `pi --session <id>`
+        self.sid_ev = Gtk.EventBox()
+        self.sid_ev.get_style_context().add_class("sid")
+        self.sid_ev.set_valign(Gtk.Align.CENTER)
+        self.sid_lbl = Gtk.Label(label="session …")
+        self.sid_lbl.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+        self.sid_ev.add(self.sid_lbl)
+        self.sid_ev.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK)
+        self.sid_ev.connect("button-press-event", lambda _w, ev: ev.button == 1)  # keep it from dragging
+        self.sid_ev.connect("button-release-event", self._copy_sid)
+        self.sid_ev.connect("realize", lambda w: w.get_window().set_cursor(
+            Gdk.Cursor.new_from_name(w.get_display(), "pointer")))
+        title_row.pack_start(self.sid_ev, False, False, 0)
+        self.model_lbl = Gtk.Label(label="starting pi...", xalign=0)
+        self.model_lbl.get_style_context().add_class("model")
+        titles.pack_start(title_row, False, False, 0)
+        titles.pack_start(self.model_lbl, False, False, 0)
+        hdr.pack_start(titles, True, True, 0)
+        close = Gtk.Button(label="✕")
+        close.get_style_context().add_class("iconbtn")
+        close.connect("clicked", lambda *_: self.hide())
+        hdr.pack_end(close, False, False, 0)
+        hdr_ev.add(hdr)
+        make_draggable(self, hdr_ev)
+        card.pack_start(hdr_ev, False, False, 0)
+
+        # messages
+        self.scroll = Gtk.ScrolledWindow()
+        self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.msgs = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.msgs.get_style_context().add_class("msgs")
+        self.msgs.set_valign(Gtk.Align.END)
+        self.scroll.add(self.msgs)
+        card.pack_start(self.scroll, True, True, 0)
+        self.transcript = Transcript(self.msgs, self.scroll)
+
+        self.hint = Gtk.Label(label="Ask anything. Enter sends, Shift+Enter adds a line, Esc hides.")
+        self.hint.get_style_context().add_class("hint")
+        self.hint.set_line_wrap(True)
+        self.msgs.pack_start(self.hint, False, False, 0)
+
+        # input
+        ib = Gtk.Box(spacing=8)
+        ib.get_style_context().add_class("inputbox")
+        self.input = Gtk.TextView()
+        self.input.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        self.input.set_accepts_tab(False)
+        self.input.connect("key-press-event", self._on_input_key)
+        in_scroll = Gtk.ScrolledWindow()
+        in_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        in_scroll.set_propagate_natural_height(True)
+        in_scroll.set_max_content_height(120)
+        in_scroll.add(self.input)
+        ib.pack_start(in_scroll, True, True, 0)
+        self.send_btn = Gtk.Button(label="↑")
+        self.send_btn.get_style_context().add_class("send")
+        self.send_btn.set_valign(Gtk.Align.END)
+        self.send_btn.connect("clicked", lambda *_: self._send_or_stop())
+        ib.pack_end(self.send_btn, False, False, 0)
+        card.pack_end(ib, False, False, 0)
+
+        # what pi is doing right now (tool, compaction, retry); hidden when idle
+        self.status = Gtk.Label(xalign=0)
+        self.status.set_ellipsize(Pango.EllipsizeMode.END)
+        self.status.get_style_context().add_class("status")
+        self.status.set_no_show_all(True)
+        card.pack_end(self.status, False, False, 0)
+
+        frame.show_all()
+        self._apply_zoom()
+
+    # -- session id -------------------------------------------------------------------
+    def set_session(self, sid):
+        self.session_id = sid
+        self.sid_lbl.set_text(sid)
+        self.sid_ev.set_tooltip_text(f"Click to copy. Debug in the CLI:  pi --session {sid}")
+
+    def _copy_sid(self, _w, ev):
+        if ev.button != 1 or not self.session_id:
+            return False
+        for sel in (Gdk.SELECTION_CLIPBOARD, Gdk.SELECTION_PRIMARY):
+            cb = Gtk.Clipboard.get(sel)
+            cb.set_text(self.session_id, -1)
+            cb.store()
+        ctx = self.sid_ev.get_style_context()
+        ctx.add_class("copied")
+        self.sid_lbl.set_text("copied")
+
+        def restore():
+            ctx.remove_class("copied")
+            self.sid_lbl.set_text(self.session_id)
+            return False
+
+        GLib.timeout_add(900, restore)
+        return True
+
+    # -- zoom ---------------------------------------------------------------------------
+    def _zoom(self, step):
+        self.font_pt = FONT_PT if step == 0 else min(FONT_MAX, max(FONT_MIN, self.font_pt + step))
+        self._apply_zoom()
+
+    def _apply_zoom(self):
+        pt = self.font_pt
+        small = max(FONT_MIN - 1, pt - 2)
+        css = (
+            f".user, .user textview, .assistant, .assistant textview, .inputbox textview, .inputbox textview text {{ font-size: {pt}pt; }}\n"
+            f".custom, .custom textview {{ font-size: {pt - 1}pt; }}\n"
+            f".note, .status, .hint, .group-title, .step-head, .step-body, .errtitle, .errtext,"
+            f" .divider-title {{ font-size: {small}pt; }}\n"
+        )
+        self.zoom_css.load_from_data(css.encode())
+
+    # -- placement --------------------------------------------------------------------
+    def place_near(self, bubble):
+        bx, by = bubble.get_position()
+        mon = Gdk.Display.get_default().get_monitor_at_window(bubble.get_window()) if bubble.get_window() else None
+        r = (mon or Gdk.Display.get_default().get_monitor(0)).get_workarea()
+        # prefer above-left of the bubble, clamp to monitor
+        w, h = self.get_size()  # keeps whatever size the user resized to
+        x = bx + BUBBLE - w + GRIP
+        y = by - h - GAP + GRIP
+        if y < r.y:
+            y = by + BUBBLE + GAP - GRIP
+        x = max(r.x, min(x, r.x + r.width - w))
+        y = max(r.y, min(y, r.y + r.height - h))
+        self.move(x, y)
+
+    # -- input --------------------------------------------------------------------------
+    def _on_key(self, _w, ev):
+        if ev.keyval == Gdk.KEY_Escape:
+            self.hide()
+            return True
+        if ev.state & Gdk.ModifierType.CONTROL_MASK:
+            k = ev.keyval
+            if k in (Gdk.KEY_equal, Gdk.KEY_plus, Gdk.KEY_KP_Add):
+                self._zoom(+1)
+            elif k in (Gdk.KEY_minus, Gdk.KEY_underscore, Gdk.KEY_KP_Subtract):
+                self._zoom(-1)
+            elif k in (Gdk.KEY_0, Gdk.KEY_KP_0):
+                self._zoom(0)
+            else:
+                return False
+            return True
+        return False
+
+    def _on_input_key(self, _w, ev):
+        if ev.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not ev.state & Gdk.ModifierType.SHIFT_MASK:
+            self._send()
+            return True
+        return False
+
+    def _send_or_stop(self):
+        buf = self.input.get_buffer()
+        has_text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False).strip()
+        if self.busy and not has_text:
+            self.app.backend.send({"type": "abort"})
+        else:
+            self._send()
+
+    def _send(self):
+        buf = self.input.get_buffer()
+        text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False).strip()
+        if not text:
+            return
+        buf.set_text("")
+        if self.hint.get_parent():
+            self.msgs.remove(self.hint)
+        self.transcript.echo_user(text)
+        self.app.backend.send({"type": "prompt", "text": text})
+
+    # -- rendering ------------------------------------------------------------------
+    def on_backend(self, msg):
+        t = msg.get("type")
+        tr = self.transcript
+        if t == "ready":
+            self.model_lbl.set_text(msg.get("model", ""))
+            if msg.get("sessionId"):
+                self.set_session(msg["sessionId"])
+        elif t == "items":
+            tr.add_items(msg.get("items") or [])
+        elif t == "live":
+            tr.set_live(msg.get("items"))
+        elif t == "status":
+            text = msg.get("text")
+            self.status.set_text(f"{text} …" if text else "")
+            self.status.set_tooltip_text(msg.get("detail"))
+            self.status.set_visible(bool(text))
+        elif t == "busy":
+            self.busy = msg["busy"]
+            ctx = self.send_btn.get_style_context()
+            (ctx.add_class if self.busy else ctx.remove_class)("stop")
+            self.send_btn.set_label("■" if self.busy else "↑")
+            if not self.busy:
+                self.status.hide()
+                tr.settle()
+        elif t == "error":
+            tr.error(msg.get("title") or "Error", msg.get("message", ""))
+        elif t == "dead":
+            self.model_lbl.set_text("backend exited (see log)")
+            self.status.hide()
+            tr.error("pi backend exited", "Restart nesa: just restart")
+
+
+# --- app --------------------------------------------------------------------------------
+
+class App:
+    def __init__(self):
+        prov = Gtk.CssProvider()
+        prov.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+        self.bubble = Bubble(self)
+        self.chat = Chat(self)
+        self.backend = Backend(self._on_backend)
+        self.bubble.show_all()
+
+    def _on_backend(self, msg):
+        if msg.get("type") == "busy":
+            self.bubble.set_busy(msg["busy"])
+        self.chat.on_backend(msg)
+
+    def toggle_chat(self):
+        if self.chat.get_visible():
+            self.chat.hide()
+            return
+        self.chat.place_near(self.bubble)
+        self.chat.show()
+        self.chat.present()
+        self.chat.input.grab_focus()
+
+    def quit(self):
+        self.bubble.hide()
+        self.chat.hide()
+        self.backend.stop(Gtk.main_quit)
+
+
+def main():
+    app = App()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, sig, lambda *_: (app.quit(), False)[1])
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,105 @@
+#!/bin/bash
+# Headless e2e: Xvfb + i3 + picom + nesa on display :77. Everything started here is killed before exit.
+# NESA_E2E_PROMPT=1 also sends one real prompt (costs a model call). Screenshots land in $OUT.
+set -u
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+D=:77
+OUT=${OUT:-/tmp/nesa-e2e}
+mkdir -p "$OUT"
+export DISPLAY=$D
+fail=0
+check() { if eval "$2"; then echo "ok    $1"; else echo "FAIL  $1"; fail=1; fi; }
+
+cat > "$OUT/i3.conf" <<'EOF'
+font pango:monospace 8
+default_floating_border pixel 0
+for_window [class="^.*"] border pixel 0
+EOF
+Xvfb $D -screen 0 1280x800x24 >/dev/null 2>&1 & XV=$!
+sleep 0.7
+i3 -c "$OUT/i3.conf" >/dev/null 2>&1 & I3=$!
+sleep 0.5
+picom --backend xrender >/dev/null 2>&1 & PC=$!
+sleep 0.4
+
+T0=$(date +%s%N)
+python3 "$ROOT/ui/nesa.py" 2>"$OUT/app.err" & APP=$!
+W=
+for _ in $(seq 1 60); do W=$(xdotool search --name '^nesa-bubble$' 2>/dev/null | head -1); [ -n "$W" ] && break; sleep 0.05; done
+echo "bubble visible after $(( ($(date +%s%N)-T0)/1000000 )) ms"
+check "bubble window exists" '[ -n "$W" ]'
+sleep 0.5
+
+tree=$(i3-msg -t get_tree)
+check "i3 floats bubble" 'echo "$tree" | grep -q "\"floating\":\"auto_on\""'
+check "i3 sticky bubble" 'echo "$tree" | grep -q "\"sticky\":true"'
+
+eval "$(xdotool getwindowgeometry --shell "$W")"; X0=$X; Y0=$Y
+CX=$((X+28)); CY=$((Y+28))
+xdotool mousemove $CX $CY mousedown 1
+for s in $(seq 1 10); do xdotool mousemove $((CX-20*s)) $((CY-10*s)); sleep 0.02; done
+xdotool mouseup 1; sleep 0.3
+eval "$(xdotool getwindowgeometry --shell "$W")"
+check "drag moves bubble" '[ $X -lt $X0 ] && [ $Y -lt $Y0 ]'
+check "drag does not open chat" '! xdotool search --onlyvisible --name "^nesa$" >/dev/null'
+
+xdotool mousemove $((X+28)) $((Y+28)) click 1; sleep 0.6
+check "click opens chat" 'xdotool search --onlyvisible --name "^nesa$" >/dev/null'
+C=$(xdotool search --onlyvisible --name '^nesa$' | head -1)
+
+# typing goes into the input (focus + caret)
+xdotool type --delay 5 'caret check'
+import -window root "$OUT/1-chat.png"
+
+# resize: bottom-right corner +80,+60
+eval "$(xdotool getwindowgeometry --shell "$C")"; X0=$X; Y0=$Y; W0=$WIDTH; H0=$HEIGHT
+xdotool mousemove $((X+W0-2)) $((Y+H0-2)) mousedown 1
+for s in $(seq 1 8); do xdotool mousemove $((X+W0-2+10*s)) $((Y+H0-2+5*s)); sleep 0.03; done
+xdotool mousemove $((X+W0+78)) $((Y+H0+58)); sleep 0.05; xdotool mouseup 1; sleep 0.3
+eval "$(xdotool getwindowgeometry --shell "$C")"
+echo "      corner resize: ${W0}x$H0 -> ${WIDTH}x$HEIGHT"
+check "corner resize grows chat" '[ $WIDTH -gt $((W0+60)) ] && [ $HEIGHT -gt $((H0+40)) ] && [ $X -eq $X0 ]'
+
+# resize: left edge -60 (x moves left, width grows, right edge stays)
+W1=$WIDTH; X1=$X; MID=$((Y+HEIGHT/2))
+xdotool mousemove $((X+2)) $MID mousedown 1
+for s in $(seq 1 6); do xdotool mousemove $((X+2-10*s)) $MID; sleep 0.03; done
+xdotool mouseup 1; sleep 0.3
+eval "$(xdotool getwindowgeometry --shell "$C")"
+echo "      left resize: x $X1 -> $X, w $W1 -> $WIDTH"
+check "left-edge resize keeps right edge" '[ $X -lt $X1 ] && [ $((X+WIDTH)) -eq $((X1+W1)) ]'
+
+# zoom: Ctrl+= x3, screenshot, Ctrl+- x3 back
+xdotool key ctrl+equal ctrl+equal ctrl+equal; sleep 0.3
+import -window root "$OUT/2-zoomed.png"
+xdotool key ctrl+minus ctrl+minus ctrl+minus; sleep 0.2
+
+# session id chip: right of the "nesa" title, click copies
+sleep 1
+xdotool mousemove $((X+6+16+60)) $((Y+6+12+11)) click 1; sleep 0.3
+import -window root "$OUT/3-copied.png"
+SID=$(xclip -o -selection clipboard 2>/dev/null)
+echo "      clipboard: $SID"
+check "click copies session id" 'echo "$SID" | grep -Eq "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"'
+xdotool key ctrl+a BackSpace
+
+if [ "${NESA_E2E_PROMPT:-0}" = 1 ]; then
+  xdotool type --delay 8 'reply with exactly: pong'
+  xdotool key Return
+  sleep 15
+  import -window root "$OUT/4-answer.png"
+  echo "      answer screenshot: $OUT/4-answer.png"
+  check "session file exists for copied id (pi --session $SID)" 'ls ~/.pi/agent/sessions/*/*_"$SID".jsonl >/dev/null 2>&1'
+fi
+
+xdotool key Escape; sleep 0.3
+check "Esc hides chat" '! xdotool search --onlyvisible --name "^nesa$" >/dev/null'
+
+BE=$(pgrep -P $APP node)
+T2=$(date +%s%N); kill -TERM $APP; wait $APP
+echo "shutdown took $(( ($(date +%s%N)-T2)/1000000 )) ms"
+check "backend exited" '[ -z "$BE" ] || ! kill -0 $BE 2>/dev/null'
+
+kill $PC $I3 $XV 2>/dev/null; wait 2>/dev/null
+if [ -s "$OUT/app.err" ]; then echo "--- app stderr"; tail -20 "$OUT/app.err"; fi
+exit $fail

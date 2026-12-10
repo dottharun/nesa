@@ -1,0 +1,77 @@
+# nesa
+
+A floating pi assistant for X11/i3. Text first, then screenshots, then full computer use.
+
+## Shape
+
+```
+nesa                    launcher
+ui/nesa.py              GTK3 + cairo: bubble, chat card, JSONL client       (python3, no deps)
+backend/agent.mjs       pi SDK: one AgentSession, JSONL over stdin/stdout    (node, uses installed pi)
+```
+
+```mermaid
+flowchart LR
+  B[bubble<br/>drag, click, right-click menu] --> C[chat card<br/>rounded, streaming md]
+  C -- "prompt / abort" --> A[agent.mjs<br/>createAgentSession]
+  A -- "ready / delta / tool / busy / error" --> C
+  A --> P[~/.pi/agent<br/>extensions, skills, AGENTS.md, auth, settings]
+```
+
+Why this stack:
+- GTK3 via python-gi is already on the box. Window up in ~210 ms, gone in under 100 ms.
+- The pi SDK comes from `~/.pi/agent/install/releases/<current-version>`, so nesa tracks pi upgrades and there's no npm install.
+- Two processes keep the UI thin. If node dies, the UI shows that and stays alive.
+- Skipped Electron/Tauri (too heavy), node-gtk (fragile native build), and GJS (can't load the Node SDK).
+
+Protocol (one JSON object per line):
+
+```
+ui -> backend   {"type":"prompt","text"}  {"type":"abort"}
+backend -> ui   {"type":"ready","model"}  {"type":"delta","text"}  {"type":"tool","name","phase","isError"}
+                {"type":"busy","busy"}    {"type":"error","message"}
+```
+
+## Phase 1: text chat (current)
+
+- [x] round bubble, gradient, always visible (floating + sticky in i3), drag to move
+- [x] click toggles the chat card next to the bubble, Esc hides it, header drags the card
+- [x] pi SDK backend with default extensions, skills, context files and settings model
+- [x] re-apply the settings default model after extensions bind (claude-bridge registers late)
+- [x] streaming markdown-ish replies, tool call notes, stop button while busy
+- [x] clean shutdown: stdin EOF -> session.dispose(), 1.5 s kill fallback
+- [x] headless e2e in Xvfb + i3 + picom (`just e2e`, `test/e2e.sh`)
+- [x] justfile: start/stop/restart/status/logs/run; `just start` is single instance
+- [ ] single instance inside the app too (socket), so a second `./nesa` just toggles the chat
+- [ ] i3 autostart: `exec --no-startup-id ~/personal/nesa/nesa`
+- [ ] global hotkey to toggle the chat: i3 `bindsym $mod+a exec ...` that pokes the running instance
+- [ ] remember bubble position across restarts (~/.config/nesa/state.json)
+- [ ] new chat button (`/new` -> fresh session); for now each launch is a new pi session
+- [ ] extension UI requests (ctx.ui.confirm/select/input) shown as inline cards. These no-op today
+- [ ] slash commands and skill commands (`/skill:...`) work through prompt(). Add autocomplete
+- [ ] copy button on replies; code blocks with their own background
+- [ ] CLI built-ins the SDK doesn't load: codemode, tool_search, MCP (`createMcpExtension` etc.) if needed
+
+## Phase 2: screenshots
+
+- [ ] camera button and hotkey: `maim -s` (region) or `maim -i $(xdotool getactivewindow)` -> base64 -> `prompt.images`
+- [ ] hide bubble and card while capturing
+- [ ] thumbnail preview in the input box before sending; paste image from clipboard (`xclip -t image/png -o`)
+- [ ] backend: `session.prompt(text, { images })`
+
+## Phase 3: computer use
+
+- [ ] `pi install npm:@avifen/computer-use-linux` (i3 + X11 supported, needs `xprop`, `xdotool`)
+- [ ] approval gate extension: tool_call hook -> confirm card in the chat before clicks/typing
+- [ ] keep nesa windows out of the agent's view and clicks (exclude by WM_CLASS `Nesa`)
+- [ ] optional: run the agent on its own display (agent-sh/agent-workspace-linux)
+- [ ] if long autonomous runs need crash-safe resume and sleep-until-approved: move the backend to pi-durable.
+      The UI keeps the same JSONL protocol, so only agent.mjs changes
+
+## Notes
+
+- i3 enforces `floating_minimum_size` (75x50 by default), so the bubble window ends up wider than the bubble.
+  The extra strip is click-through via an input shape. Optional i3 line: `floating_minimum_size 40 x 40`.
+- Rounded corners and transparency need picom (already started from the i3 config).
+- The agent's cwd is `~/personal/nesa-works` (override with `NESA_CWD`), and logs go to its `logs/`. SDK path override: `NESA_PI_SDK`.
+- Sessions save like CLI sessions under ~/.pi/agent/sessions, so `pi -r` can pick them up.
