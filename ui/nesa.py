@@ -35,6 +35,7 @@ GAP = 10             # px between bubble and chat card
 GRIP = 6             # px transparent margin around the card that resizes the chat
 EDGE = 10            # px from the window edge that counts as an edge (grip + a bit of card)
 FONT_PT, FONT_MIN, FONT_MAX = 10.5, 7.0, 24.0
+CAPTURE_MAX_MS = 3000  # nesa never stays invisible longer than this, even if the backend dies mid-capture
 
 CSS = b"""
 window.nesa { background: transparent; }
@@ -290,6 +291,11 @@ class Bubble(Gtk.Window):
         r = geo.get_workarea()
         self.move(r.x + r.width - BUBBLE - 28, r.y + r.height - BUBBLE - 28)
 
+    def probes(self):
+        """Window coords of opaque pixels that never change: gradient, away from dots and spinner."""
+        c = BUBBLE // 2
+        return [(c, c - 12), (c - 12, c + 6), (c + 12, c + 6)]
+
     def set_busy(self, busy):
         self.busy = busy
         if busy:
@@ -514,6 +520,11 @@ class Chat(Gtk.Window):
         self.zoom_css.load_from_data(css.encode())
         self.transcript.set_zoom(pt / FONT_PT)
 
+    def probes(self):
+        """Window coords of plain card background: top padding of the header, bottom margin of the input."""
+        w, h = self.get_size()
+        return [(GRIP + 30, GRIP + 4), (w - GRIP - 30, GRIP + 4), (w // 2, h - GRIP - 4)]
+
     # -- placement --------------------------------------------------------------------
     def place_near(self, bubble):
         bx, by = bubble.get_position()
@@ -616,16 +627,68 @@ class App:
         self.chat = Chat(self)
         self.backend = Backend(self._on_backend)
         self.bubble.show_all()
+        self.capture_list = []    # windows named in the last probe reply, by index
+        self.capture_hidden = []
+        self.capture_timer = None
 
     def _on_backend(self, msg):
-        if msg.get("type") == "busy":
+        t = msg.get("type")
+        if t == "busy":
             self.bubble.set_busy(msg["busy"])
+        elif t == "capture":
+            return self._capture(msg)
+        elif t == "dead":
+            self._capture_show()
         self.chat.on_backend(msg)
+
+    # -- screenshot: go transparent without unmapping, so focus and stacking stay put ----
+    def _capture(self, msg):
+        step = msg.get("step")
+        if step == "probe":
+            # hide order: chat first, it usually sits on top of the bubble (see screenshot.mjs)
+            self._capture_show()
+            self.capture_list = [w for w in (self.chat, self.bubble)
+                                 if w.get_visible() and w.get_window() is not None]
+            windows = []
+            for w in self.capture_list:
+                gw = w.get_window()
+                _, ox, oy = gw.get_origin()
+                s = gw.get_scale_factor()
+                ww, wh = w.get_size()
+                windows.append({
+                    "rect": [ox * s, oy * s, ww * s, wh * s],
+                    "probes": [[(ox + x) * s, (oy + y) * s] for x, y in w.probes()],
+                })
+            self.backend.send({"type": "capture", "id": msg.get("id"), "windows": windows})
+        elif step == "hide":
+            for i in msg.get("windows") or []:
+                if 0 <= i < len(self.capture_list) and self.capture_list[i] not in self.capture_hidden:
+                    w = self.capture_list[i]
+                    Gtk.Widget.set_opacity(w, 0.0)  # Gtk.Window.set_opacity is the deprecated one
+                    self.capture_hidden.append(w)
+            if not self.capture_timer:
+                self.capture_timer = GLib.timeout_add(CAPTURE_MAX_MS, self._capture_expired)
+        elif step == "show":
+            self._capture_show()
+
+    def _capture_expired(self):
+        self.capture_timer = None  # this source ends by returning False; don't remove it twice
+        return self._capture_show()
+
+    def _capture_show(self):
+        if self.capture_timer:
+            GLib.source_remove(self.capture_timer)
+            self.capture_timer = None
+        for w in self.capture_hidden:
+            Gtk.Widget.set_opacity(w, 1.0)
+        self.capture_hidden = []
+        return False
 
     def new_chat(self):
         """Fresh pi session: start a new backend, let the old one dispose its session and exit."""
         old = self.backend
         old.stop(lambda: None)  # detaches its messages right away
+        self._capture_show()
         self.bubble.set_busy(False)
         self.chat.reset()
         self.backend = Backend(self._on_backend)

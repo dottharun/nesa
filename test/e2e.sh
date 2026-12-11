@@ -7,6 +7,8 @@ D=:77
 OUT=${OUT:-/tmp/nesa-e2e}
 mkdir -p "$OUT"
 export DISPLAY=$D
+export NESA_CWD="$OUT/works"  # test screenshots and agent files stay out of ~/personal/nesa-works
+rm -rf "$NESA_CWD/screenshots"
 fail=0
 check() { if eval "$2"; then echo "ok    $1"; else echo "FAIL  $1"; fail=1; fi; }
 
@@ -51,6 +53,25 @@ C=$(xdotool search --onlyvisible --name '^nesa$' | head -1)
 xdotool type --delay 5 'caret check'
 import -window root "$OUT/1-chat.png"
 
+# screenshot tool: SIGUSR1 runs the same capture as the tool, without a model call
+last_shot() { grep '^screenshot ' "$OUT/app.err" | tail -1; }
+shots() { grep -c '^screenshot ' "$OUT/app.err"; }
+where() { echo "$(xdotool getwindowfocus) $(xdotool getmouselocation | cut -d' ' -f1-2)"; }
+eval "$(xdotool getwindowgeometry --shell "$C")"
+PX=$((X+40)); PY=$((Y+HEIGHT/3))  # empty transcript area of the chat
+pix() { convert "$1" -format "%[pixel:p{$PX,$PY}]" info:; }
+BE=$(pgrep -P $APP node); n0=$(shots); W0=$(where)
+kill -USR1 "$BE"
+for _ in $(seq 1 60); do [ "$(shots)" -gt "$n0" ] && break; sleep 0.05; done
+W1=$(where); LINE=$(last_shot); SHOT=$(echo "$LINE" | cut -d' ' -f2)
+echo "      $LINE"
+check "screenshot is a full-screen PNG" 'file "$SHOT" | grep -q "PNG image data, 1280 x 800, 8-bit/color RGB"'
+check "screenshot waited until nesa was gone" 'echo "$LINE" | grep -q nesa-hidden'
+check "nesa not in the screenshot" '[ "$(pix "$SHOT")" != "$(pix "$OUT/1-chat.png")" ]'
+check "screenshot keeps focus and pointer" '[ "$W0" = "$W1" ]'
+sleep 0.2; import -window root "$OUT/1b-after-shot.png"
+check "nesa visible again after screenshot" '[ "$(pix "$OUT/1b-after-shot.png")" = "$(pix "$OUT/1-chat.png")" ]'
+
 # resize: bottom-right corner +80,+60
 eval "$(xdotool getwindowgeometry --shell "$C")"; X0=$X; Y0=$Y; W0=$WIDTH; H0=$HEIGHT
 xdotool mousemove $((X+W0-2)) $((Y+H0-2)) mousedown 1
@@ -68,6 +89,17 @@ xdotool mouseup 1; sleep 0.3
 eval "$(xdotool getwindowgeometry --shell "$C")"
 echo "      left resize: x $X1 -> $X, w $W1 -> $WIDTH"
 check "left-edge resize keeps right edge" '[ $X -lt $X1 ] && [ $((X+WIDTH)) -eq $((X1+W1)) ]'
+
+# screenshot again: the grown chat now covers the bubble, so they hide one after the other
+CX0=$X; CY0=$Y
+eval "$(xdotool getwindowgeometry --shell "$W")"; BX=$((X+28)); BY=$((Y+16))
+X=$CX0; Y=$CY0
+n0=$(shots); kill -USR1 "$BE"
+for _ in $(seq 1 60); do [ "$(shots)" -gt "$n0" ] && break; sleep 0.05; done
+LINE=$(last_shot); SHOT=$(echo "$LINE" | cut -d' ' -f2)
+echo "      $LINE"
+black() { [ "$(convert "$SHOT" -format "%[pixel:p{$1,$2}]" info:)" = "srgb(0,0,0)" ]; }
+check "overlapping chat and bubble both left out" 'echo "$LINE" | grep -q nesa-hidden && black $BX $BY && black $PX $PY'
 
 # zoom: Ctrl+= x3, screenshot, Ctrl+- x3 back
 xdotool key ctrl+equal ctrl+equal ctrl+equal; sleep 0.3
@@ -115,6 +147,20 @@ if [ "${NESA_E2E_PROMPT:-0}" = 1 ]; then
   check "run finished" 'grep -q "\"stopReason\":\"stop\"" "$F"'
   check "tool ran" 'grep -q "nesa-e2e" "$F"'
   check "no page JS errors" '! grep -q "CONSOLE JS ERROR" "$OUT/app.err"'
+
+  # the model calls the screenshot tool itself
+  n0=$(shots)
+  xdotool type --delay 4 'Call the screenshot tool once. Then say in a few words what you see.'
+  xdotool key Return
+  for _ in $(seq 1 180); do
+    [ "$(grep -c '"stopReason":"stop"' "$F")" -ge 2 ] && break
+    sleep 0.5
+  done
+  sleep 1
+  import -window root "$OUT/5-screenshot-tool.png"
+  check "model called the screenshot tool" 'grep -q "\"name\":\"screenshot\"" "$F"'
+  check "tool capture left nesa out" '[ "$(shots)" -gt "$n0" ] && last_shot | grep -q nesa-hidden'
+  check "image reached the model" 'grep -q "\"mimeType\":\"image/png\"" "$F"'
 fi
 
 xdotool key Escape; sleep 0.3

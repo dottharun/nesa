@@ -50,12 +50,23 @@ Model error                           red card (a retried one folds into the log
 
 Only messages show by default. Thinking, tool calls and results, bash runs and anything new pi adds later land in one collapsed line per stretch, with counts and failures in the title. Bookkeeping entries (model or thinking-level changes, labels, usage, system prompt) stay hidden, as in pi.
 
+## Screenshot tool
+
+The agent has a `screenshot` tool. It grabs the whole screen (all monitors), and the model sees the image. A copy is saved to `screenshots/<date>_<time>.png` under the agent's cwd (`~/personal/nesa-works/screenshots/`).
+
+- No helper programs. Node talks to the X server over its socket (`backend/x11.mjs`) and builds the PNG with `node:zlib`.
+- nesa keeps itself out of the shot. The bubble and chat drop to opacity 0 for a frame or two (about 10 to 30 ms) and come back right after. Nothing gets unmapped, so focus, stacking and the mouse pointer stay as they were, and so does text you're typing into the chat.
+- No sleeps. It waits for the compositor's repaint (DAMAGE events on the root), then confirms by checking a few nesa pixels. `backend/screenshot.mjs` explains why both are needed.
+- Without a compositor, opacity does nothing. The shot is still taken, and the tool tells the model nesa may be in it.
+- `kill -USR1 <backend pid>` takes the same shot without a model call. The result goes to the log.
+
 ## Requirements
 
 - X11 with a compositor for transparency and rounded corners. picom works; without one you get black corners.
 - python3 with GTK3 bindings (`python3-gi`, `gir1.2-gtk-3.0`), pycairo, and WebKitGTK (`gir1.2-webkit2-4.0`) for the transcript
 - node, plus pi installed under `~/.pi/agent` (nesa loads the SDK from the installed release, so no npm install)
-- for tests: `Xvfb`, `i3`, `picom`, `xdotool`, ImageMagick `import`
+- for the screenshot tool: an X server with the DAMAGE extension (standard), 24-bit TrueColor root
+- for tests: `Xvfb`, `i3`, `picom`, `xdotool`, `xclip`, ImageMagick `import` + `convert`
 
 ## Autostart with i3 (optional)
 
@@ -74,20 +85,25 @@ floating_minimum_size 40 x 40
 ```
 ui/nesa.py (GTK3) ──JSONL stdin──▶ backend/agent.mjs ── pi SDK (createAgentSession)
    │          ◀──JSONL stdout──        │
-   │                                   └ transcript.mjs: session entries -> flat UI items
+   │                                   ├ transcript.mjs: session entries -> flat UI items
+   │                                   └ screenshot.mjs ── x11.mjs ── X socket (GetImage, DAMAGE)
    └ ui/transcript.py ── WebKit view ── ui/web/app.js  (marked, highlight.js, mermaid)
 ```
 
 - `ui/nesa.py` draws the bubble and the chat card, and starts the backend as a child process.
 - `backend/agent.mjs` holds one pi session. It loads extensions, skills and context the way the CLI does. On stdin EOF it disposes the session and exits.
 - `backend/transcript.mjs` turns pi's own session entries (what gets written to the `.jsonl`) into one generic item shape. There is no per-tool or per-event code, so new tools and entry types show up without changes. Every string is size-capped here.
+- `backend/screenshot.mjs` + `backend/x11.mjs` run the screenshot tool: a raw X11 client, DAMAGE-driven hiding of nesa, and a PNG encoder.
 - `ui/web/app.js` places items with one table (message, error, note, divider, collapsed group). Rendering runs in WebKit's process, so even a huge reply can't freeze the window.
 
 Protocol, one JSON object per line:
 
 ```
 ui -> backend   {"type":"prompt","text"}  {"type":"abort"}
+                {"type":"capture","id","windows":[{"rect":[x,y,w,h],"probes":[[x,y],...]}]}  reply to step probe
 backend -> ui   {"type":"ready","model","sessionId","sessionFile"}  {"type":"busy","busy"}
+                {"type":"capture","id","step":"probe"|"show"}     screenshot: where are you / come back
+                {"type":"capture","id","step":"hide","windows":[i]}  screenshot: go transparent (UI restores itself after 3 s regardless)
                 {"type":"items","items":[...]}      new session entries (append-only)
                 {"type":"live","items":[...]|null}  the message being streamed
                 {"type":"status","text"|null}       what pi is doing (tool, compaction, retry)
@@ -100,15 +116,15 @@ Env overrides:
 
 | Var | Default | |
 |---|---|---|
-| `NESA_CWD` | `~/personal/nesa-works` | agent working dir (tools, project context); created if missing |
+| `NESA_CWD` | `~/personal/nesa-works` | agent working dir (tools, project context, `screenshots/`); created if missing |
 | `NESA_LOG` | `~/personal/nesa-works/logs/nesa.log` | log file for `just start` |
 | `NESA_PI_SDK` | installed release | path to pi-coding-agent `dist/index.js` |
 
 ## Test
 
 ```sh
-just e2e          # headless: Xvfb + i3 + picom on :77, checks drag/click/resize/copy/Esc/shutdown
-just e2e-live     # same, plus one real prompt (tool + table + code + mermaid + link); screenshots in /tmp/nesa-e2e
+just e2e          # headless: Xvfb + i3 + picom on :77, checks drag/click/resize/copy/screenshot/Esc/shutdown
+just e2e-live     # same, plus real prompts (tool + table + code + mermaid + link, then the screenshot tool); output in /tmp/nesa-e2e
 ```
 
 Neither touches your real screen.
@@ -117,4 +133,4 @@ Neither touches your real screen.
 
 - Every start is a new pi session. Sessions are saved like CLI ones, so `pi -r` can resume them in the terminal.
 - When an extension asks for input (confirm/select dialogs), nobody answers it yet. See TODO.md.
-- Roadmap (screenshots, computer use) is in [TODO.md](TODO.md).
+- Roadmap (screenshot button, computer use) is in [TODO.md](TODO.md).

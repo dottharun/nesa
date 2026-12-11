@@ -65,8 +65,15 @@ Protocol: see README.md (How it works).
 
 ## Phase 2: screenshots
 
+- [x] agent `screenshot` tool: whole screen, no child processes (raw X11 socket + node:zlib PNG),
+      saved to `$NESA_CWD/screenshots/`, image block returned to the model
+- [x] nesa left out of the shot: opacity 0 (no unmap, so focus/pointer/stacking untouched), wait on root
+      DAMAGE + probe pixels instead of sleeps, overlapping windows hidden one by one; e2e checks
+- [ ] untested on real hardware with picom glx+vsync end to end (Xvfb can't run that picom mode);
+      root DAMAGE under glx was checked on the real display
+- [ ] multi-screen (Zaphod) and non-24-bit roots are rejected with an error; fine for now
 - [ ] camera button and hotkey: `maim -s` (region) or `maim -i $(xdotool getactivewindow)` -> base64 -> `prompt.images`
-- [ ] hide bubble and card while capturing
+- [x] hide bubble and card while capturing (done for the tool; reuse for the button)
 - [ ] thumbnail preview in the input box before sending; paste image from clipboard (`xclip -t image/png -o`)
 - [ ] backend: `session.prompt(text, { images })`
 

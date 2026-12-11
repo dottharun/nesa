@@ -1,6 +1,9 @@
 // nesa backend: one pi SDK session, driven by JSONL on stdin, events as JSONL on stdout.
 //
 // in:  {"type":"prompt","text":"..."} | {"type":"abort"}
+//      {"type":"capture","id","windows":[{"rect":[x,y,w,h],"probes":[[x,y],...]},...]}  visible nesa windows
+// out: {"type":"capture","id","step":"probe"|"show"} | {"type":"capture","id","step":"hide","windows":[i,...]}
+//      the screenshot tool keeping nesa out of the shot (screenshot.mjs)
 // out: {"type":"ready","model","sessionId","sessionFile"} | {"type":"busy","busy":bool}
 //      {"type":"items","items":[...]}     new session entries, projected by transcript.mjs (append-only)
 //      {"type":"live","items":[...]|null}  the assistant message being streamed, replaced on each update
@@ -8,9 +11,11 @@
 //      {"type":"error","title","message"}  failures outside the transcript (prompt rejected, mapping bug)
 
 import { mkdirSync, readFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
+import { captureScreen } from "./screenshot.mjs";
 import { clip, itemsOfEntry, itemsOfMessage, textOf } from "./transcript.mjs";
 
 // Use the pi the user already runs, so extensions, skills, auth and settings match the CLI.
@@ -19,7 +24,11 @@ const version = readFileSync(join(agentDir, "install", "current-version"), "utf8
 const sdkPath =
 	process.env.NESA_PI_SDK ??
 	join(agentDir, "install", "releases", version, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "index.js");
-const { createAgentSession } = await import(pathToFileURL(sdkPath).href);
+const { createAgentSession, defineTool } = await import(pathToFileURL(sdkPath).href);
+// TypeBox from the same release: dist/index.js -> pi-coding-agent -> @earendil-works -> node_modules
+const { Type } = await import(
+	pathToFileURL(join(dirname(sdkPath), "..", "..", "..", "typebox", "build", "index.mjs")).href
+);
 
 // stdout is the protocol; anything else goes to stderr.
 const send = (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`);
@@ -27,7 +36,81 @@ console.log = console.info = console.warn = (...a) => process.stderr.write(`${a.
 
 const cwd = process.env.NESA_CWD ?? join(homedir(), "personal", "nesa-works");
 mkdirSync(cwd, { recursive: true });
-const { session } = await createAgentSession({ cwd, agentDir });
+// --- screenshot tool -----------------------------------------------------------------
+
+const SHOTS = join(cwd, "screenshots");
+const UI_REPLY_MS = 1000;
+let captureSeq = 0;
+const captureWaits = new Map(); // id -> resolve(windows)
+
+/** Ask the UI where its windows are; null if it does not answer (then nesa may show in the shot). */
+function prepareUi() {
+	const id = ++captureSeq;
+	return new Promise((resolve) => {
+		const timer = setTimeout(() => {
+			captureWaits.delete(id);
+			resolve(null);
+		}, UI_REPLY_MS);
+		captureWaits.set(id, (windows) => {
+			clearTimeout(timer);
+			captureWaits.delete(id);
+			resolve({
+				windows: Array.isArray(windows) ? windows : [],
+				hide: (idx) => send({ type: "capture", id, step: "hide", windows: idx }),
+				show: () => send({ type: "capture", id, step: "show" }),
+			});
+		});
+		send({ type: "capture", id, step: "probe" });
+	});
+}
+
+const stamp = (d = new Date()) => {
+	const p = (n, w = 2) => String(n).padStart(w, "0");
+	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}-${p(d.getMilliseconds(), 3)}`;
+};
+
+const screenshotTool = defineTool({
+	name: "screenshot",
+	label: "Screenshot",
+	description:
+		"Capture the user's entire current screen (all monitors) as a PNG image you can see. " +
+		"nesa's own bubble and chat are left out. The file is also saved under screenshots/ in the working directory.",
+	promptSnippet: "screenshot: see the user's whole screen right now",
+	parameters: Type.Object({}),
+	async execute() {
+		const { shot, file } = await takeScreenshot();
+		const text = [
+			`Screenshot ${shot.width}x${shot.height}, saved to ${relative(cwd, file)}`,
+			shot.note && `Note: ${shot.note}.`,
+		]
+			.filter(Boolean)
+			.join("\n");
+		return {
+			content: [
+				{ type: "text", text },
+				{ type: "image", data: shot.png.toString("base64"), mimeType: "image/png" },
+			],
+			details: { file, width: shot.width, height: shot.height, hidden: shot.hidden, ms: shot.ms },
+		};
+	},
+});
+
+async function takeScreenshot() {
+	const shot = await captureScreen({ prepare: prepareUi });
+	mkdirSync(SHOTS, { recursive: true });
+	const file = join(SHOTS, `${stamp()}.png`);
+	await writeFile(file, shot.png);
+	const flag = shot.hidden ? "nesa-hidden" : "nesa-visible";
+	process.stderr.write(`screenshot ${file} ${shot.width}x${shot.height} ${flag} ${JSON.stringify(shot.ms)}\n`);
+	return { shot, file };
+}
+
+// `kill -USR1 <backend pid>`: same capture as the tool, without a model call (tests, debugging).
+process.on("SIGUSR1", () =>
+	takeScreenshot().catch((err) => process.stderr.write(`screenshot failed: ${err?.stack ?? err}\n`)),
+);
+
+const { session } = await createAgentSession({ cwd, agentDir, customTools: [screenshotTool] });
 
 await session.bindExtensions({
 	onError: (err) => process.stderr.write(`extension error (${err.extensionPath}): ${err.error}\n`),
@@ -137,6 +220,7 @@ process.stdin.on("data", (chunk) => {
 		}
 		if (msg.type === "prompt" && typeof msg.text === "string") void prompt(msg.text);
 		else if (msg.type === "abort") void session.abort();
+		else if (msg.type === "capture") captureWaits.get(msg.id)?.(msg.windows);
 	}
 });
 
