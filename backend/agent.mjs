@@ -10,11 +10,11 @@
 //      {"type":"status","text"|null}        what pi is doing now, from any *_start event
 //      {"type":"error","title","message"}  failures outside the transcript (prompt rejected, mapping bug)
 
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { captureScreen } from "./screenshot.mjs";
 import { clip, itemsOfEntry, itemsOfMessage, textOf } from "./transcript.mjs";
 
@@ -112,10 +112,47 @@ process.on("SIGUSR1", () =>
 	takeScreenshot().catch((err) => process.stderr.write(`screenshot failed: ${err?.stack ?? err}\n`)),
 );
 
+// --- computer use ----------------------------------------------------------------------
+
+// computer-use-linux, installed in vendor/ (`just cu-install`), loaded by nesa only: CLI pi never sees it.
+// The extension file itself, not the package dir, so the package's skill stays out of the prompt.
+// Idle cost: one loader tool. Real tools are enabled per session when the model asks for them.
+const CU_EXT = join(
+	dirname(fileURLToPath(import.meta.url)),
+	"..",
+	"vendor",
+	"node_modules",
+	"@avifen",
+	"computer-use-linux",
+	"pi",
+	"extension",
+	"index.ts",
+);
+const cuEnabled = process.env.NESA_CU !== "0" && existsSync(CU_EXT);
+if (!cuEnabled) {
+	const why = process.env.NESA_CU === "0" ? "NESA_CU=0" : `not installed (${CU_EXT}), run: just cu-install`;
+	process.stderr.write(`computer use off: ${why}\n`);
+}
+
 // Who nesa is. Appended after pi's base prompt (and any APPEND_SYSTEM.md), so pi's tool docs stay.
 const NESA_PROMPT = `# You are nesa
-nesa is an always-on AI assistant living on the user's desktop. Your goal is to help the user with any request they bring.
-The user usually asks about whatever is on their screen right now. Before answering, use the \`screenshot\` tool to see what they are currently looking at, unless the request clearly needs no screen context.`;
+nesa is an always-on AI assistant living on the user's desktop (Linux, X11, i3). Help the user with any request they bring.
+
+## Seeing the screen
+Use the \`screenshot\` tool whenever the user wants you to see their screen: "look at this", "what's this error", "this page", "here", or anything else that points at what they are looking at. Don't take one when the request doesn't need it.`;
+
+const CU_PROMPT = `## Using the computer
+To click, type, scroll or otherwise operate apps, use the computer_use_linux tools. Enable them with \`computer_use_linux_tools\` first, only the ones the task needs; they stay enabled for this session.
+Cheapest first:
+1. bash, when a command does the job (xdg-open, i3-msg, an app's CLI).
+2. computer_use_linux_get_app_state scoped to the target app or window, with include_screenshot:false, interactive_only:true, tree_detail:"minimal".
+3. computer_use_linux_get_tree_page with snapshot_id and query, to find things in the cached tree without reading the desktop again.
+4. Act by element_index; add include_tree:true to verify in the same call.
+5. computer_use_linux_run_batch for several actions in a row.
+6. screenshot_after:"window" with max_width around 1280, only when the tree is not enough (canvas, terminals, apps without accessibility).
+7. A full screenshot last.
+Target windows explicitly (window_id or title) when typing or pressing keys: the user may be using the machine at the same time.
+Work through long tasks on your own without asking at each step. Ask first only before something irreversible the user did not ask for (sending, deleting, buying, submitting).`;
 
 // Same as createAgentSession's defaults, plus the nesa prompt.
 const settingsManager = SettingsManager.create(cwd, agentDir);
@@ -123,7 +160,8 @@ const resourceLoader = new DefaultResourceLoader({
 	cwd,
 	agentDir,
 	settingsManager,
-	appendSystemPromptOverride: (base) => [...base, NESA_PROMPT],
+	additionalExtensionPaths: cuEnabled ? [CU_EXT] : [],
+	appendSystemPromptOverride: (base) => [...base, NESA_PROMPT, ...(cuEnabled ? [CU_PROMPT] : [])],
 });
 await resourceLoader.reload();
 

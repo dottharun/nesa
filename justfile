@@ -37,6 +37,10 @@ logs:
 run:
     python3 "{{ui}}"
 
+# install computer use for nesa only (vendor/, version pinned in vendor/package.json); restart nesa after
+cu-install:
+    cd vendor && vp install
+
 # headless test in Xvfb + i3 + picom, never touches your screen
 e2e:
     bash test/e2e.sh

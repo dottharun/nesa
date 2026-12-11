@@ -1,0 +1,4 @@
+packages:
+  - "."
+allowBuilds:
+  "@avifen/computer-use-linux": true

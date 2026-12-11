@@ -1,0 +1,37 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      '@avifen/computer-use-linux':
+        specifier: 0.7.68
+        version: 0.7.68
+
+packages:
+
+  '@avifen/computer-use-linux@0.7.68':
+    resolution: {integrity: sha512-MP4Y+azeAmLi5PB3UaU4xHF9a2jYlIiKhcf0gtMF0YAZPwpNjdRauL3jaQ7PANcniQRzy9O6tn6BdcTGZgfxrw==}
+    engines: {node: '>=18'}
+    cpu: [x64, arm64]
+    os: [linux]
+    hasBin: true
+    peerDependencies:
+      '@earendil-works/pi-ai': '>=0.84.4'
+      '@earendil-works/pi-coding-agent': '>=0.84.4'
+      typebox: '*'
+    peerDependenciesMeta:
+      '@earendil-works/pi-ai':
+        optional: true
+      '@earendil-works/pi-coding-agent':
+        optional: true
+      typebox:
+        optional: true
+
+snapshots:
+
+  '@avifen/computer-use-linux@0.7.68': {}

@@ -79,9 +79,17 @@ Protocol: see README.md (How it works).
 
 ## Phase 3: computer use
 
-- [ ] `pi install npm:@avifen/computer-use-linux` (i3 + X11 supported, needs `xprop`, `xdotool`)
-- [ ] approval gate extension: tool_call hook -> confirm card in the chat before clicks/typing
-- [ ] keep nesa windows out of the agent's view and clicks (exclude by WM_CLASS `Nesa`)
+- [x] computer-use-linux for nesa only: `vendor/` (`just cu-install`) + `additionalExtensionPaths` in agent.mjs,
+      extension file only (no package skill), `NESA_CU=0` to turn off; CLI pi untouched
+- [x] prompt: screenshot when the user wants the screen seen; CU ladder (bash > tree > element actions >
+      run_batch > window shot > full shot); no per-step asking, only before irreversible actions
+- [ ] verify on the real desktop: doctor (blockers []), gedit type+save, firefox scroll, a 10+ step run, ■ mid-run
+- [ ] i3 abort hotkey: `bindsym` that sends `{"type":"abort"}` to the running backend
+- [ ] approval gate extension: tool_call hook -> confirm card in the chat before clicks/typing (if ever wanted)
+- [ ] keep nesa windows out of the agent's view and clicks (hide hook around CU captures + empty input shape)
+- [ ] image pruning for very long runs (batched, cache-aware), only if context grows too fast
+- [ ] browser use (chrome-devtools-mcp --autoConnect), if ever
+- [ ] codemode (`createCodemodeExtension` + `applyOverrides`), if traces show many round trips
 - [ ] optional: run the agent on its own display (agent-sh/agent-workspace-linux)
 - [ ] if long autonomous runs need crash-safe resume and sleep-until-approved: move the backend to pi-durable.
       The UI keeps the same JSONL protocol, so only agent.mjs changes

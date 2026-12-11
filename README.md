@@ -60,12 +60,30 @@ The agent has a `screenshot` tool. It grabs the whole screen (all monitors), and
 - Without a compositor, opacity does nothing. The shot is still taken, and the tool tells the model nesa may be in it.
 - `kill -USR1 <backend pid>` takes the same shot without a model call. The result goes to the log.
 
+## Computer use
+
+nesa can click, type, scroll and switch windows through [computer-use-linux](https://github.com/agent-sh/computer-use-linux). Only nesa loads it. CLI pi doesn't.
+
+```sh
+just cu-install    # vendor/: @avifen/computer-use-linux, pinned, binary downloaded by its install script
+```
+
+Restart nesa after that. The log says `computer use off: ...` when it's missing, and `NESA_CU=0` turns it off without uninstalling.
+
+- Idle cost is small: one loader tool plus a prompt section (about 330 tokens). The model enables the real tools when a task needs them, and they stay enabled for that chat. The schemas are big, though. The usual set (state, tree, click, type, keys, scroll) is about 13k tokens, cached after the first turn. `+` starts over with just the loader.
+- The prompt steers it toward the accessibility tree (`get_app_state` with no screenshot, then actions by `element_index`) and uses pixels only when the tree isn't enough.
+- It doesn't ask before each step. There's no approval gate. The prompt only tells it to check before sending, deleting, buying or submitting something you didn't ask for. ■ stops a run.
+- nesa isn't hidden from its screenshots or clicks. Keep the chat closed while it works, so typing can't land in nesa's input.
+- Chrome and Electron apps only show an accessibility tree when started with `--force-renderer-accessibility`. Terminals such as kitty and alacritty have none, so it falls back to pixels or bash there.
+- The nesa `screenshot` tool stays as it was. The model uses it when you want it to look at your screen.
+
 ## Requirements
 
 - X11 with a compositor for transparency and rounded corners. picom works; without one you get black corners.
 - python3 with GTK3 bindings (`python3-gi`, `gir1.2-gtk-3.0`), pycairo, and WebKitGTK (`gir1.2-webkit2-4.0`) for the transcript
 - node, plus pi installed under `~/.pi/agent` (nesa loads the SDK from the installed release, so no npm install)
 - for the screenshot tool: an X server with the DAMAGE extension (standard), 24-bit TrueColor root
+- for computer use: `vp` (or pnpm), `xdotool`, `xprop`, `i3-msg`, and the AT-SPI bus (`org.a11y.Bus`, on by default)
 - for tests: `Xvfb`, `i3`, `picom`, `xdotool`, `xclip`, ImageMagick `import` + `convert`
 
 ## Autostart with i3 (optional)
@@ -86,7 +104,8 @@ floating_minimum_size 40 x 40
 ui/nesa.py (GTK3) ──JSONL stdin──▶ backend/agent.mjs ── pi SDK (createAgentSession)
    │          ◀──JSONL stdout──        │
    │                                   ├ transcript.mjs: session entries -> flat UI items
-   │                                   └ screenshot.mjs ── x11.mjs ── X socket (GetImage, DAMAGE)
+   │                                   ├ screenshot.mjs ── x11.mjs ── X socket (GetImage, DAMAGE)
+   │                                   └ vendor/…/computer-use-linux/pi/extension ── computer-use-linux (MCP, stdio)
    └ ui/transcript.py ── WebKit view ── ui/web/app.js  (marked, highlight.js, mermaid)
 ```
 
@@ -119,6 +138,7 @@ Env overrides:
 | `NESA_CWD` | `~/personal/nesa-works` | agent working dir (tools, project context, `screenshots/`); created if missing |
 | `NESA_LOG` | `~/personal/nesa-works/logs/nesa.log` | log file for `just start` |
 | `NESA_PI_SDK` | installed release | path to pi-coding-agent `dist/index.js` |
+| `NESA_CU` | on if installed | `0` turns computer use off |
 
 ## Test
 
