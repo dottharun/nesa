@@ -24,7 +24,9 @@ const version = readFileSync(join(agentDir, "install", "current-version"), "utf8
 const sdkPath =
 	process.env.NESA_PI_SDK ??
 	join(agentDir, "install", "releases", version, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "index.js");
-const { createAgentSession, defineTool } = await import(pathToFileURL(sdkPath).href);
+const { createAgentSession, defineTool, DefaultResourceLoader, SettingsManager } = await import(
+	pathToFileURL(sdkPath).href
+);
 // TypeBox from the same release: dist/index.js -> pi-coding-agent -> @earendil-works -> node_modules
 const { Type } = await import(
 	pathToFileURL(join(dirname(sdkPath), "..", "..", "..", "typebox", "build", "index.mjs")).href
@@ -110,7 +112,28 @@ process.on("SIGUSR1", () =>
 	takeScreenshot().catch((err) => process.stderr.write(`screenshot failed: ${err?.stack ?? err}\n`)),
 );
 
-const { session } = await createAgentSession({ cwd, agentDir, customTools: [screenshotTool] });
+// Who nesa is. Appended after pi's base prompt (and any APPEND_SYSTEM.md), so pi's tool docs stay.
+const NESA_PROMPT = `# You are nesa
+nesa is an always-on AI assistant living on the user's desktop. Your goal is to help the user with any request they bring.
+The user usually asks about whatever is on their screen right now. Before answering, use the \`screenshot\` tool to see what they are currently looking at, unless the request clearly needs no screen context.`;
+
+// Same as createAgentSession's defaults, plus the nesa prompt.
+const settingsManager = SettingsManager.create(cwd, agentDir);
+const resourceLoader = new DefaultResourceLoader({
+	cwd,
+	agentDir,
+	settingsManager,
+	appendSystemPromptOverride: (base) => [...base, NESA_PROMPT],
+});
+await resourceLoader.reload();
+
+const { session } = await createAgentSession({
+	cwd,
+	agentDir,
+	settingsManager,
+	resourceLoader,
+	customTools: [screenshotTool],
+});
 
 await session.bindExtensions({
 	onError: (err) => process.stderr.write(`extension error (${err.extensionPath}): ${err.error}\n`),
