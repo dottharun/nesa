@@ -17,8 +17,10 @@ import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
+gi.require_version("GdkX11", "3.0")
+from gi.repository import Gdk, GdkX11, Gio, GLib, Gtk, Pango  # noqa: E402, F401 (GdkX11: Gdk.Window.get_xid)
 
+from hotkey import Hotkey  # noqa: E402
 from transcript import Transcript  # noqa: E402
 
 # set_wmclass is deprecated but is the only way to set WM_CLASS, which i3 rules match on.
@@ -36,6 +38,7 @@ GRIP = 6             # px transparent margin around the card that resizes the ch
 EDGE = 10            # px from the window edge that counts as an edge (grip + a bit of card)
 FONT_PT, FONT_MIN, FONT_MAX = 10.5, 7.0, 24.0
 CAPTURE_MAX_MS = 3000  # nesa never stays invisible longer than this, even if the backend dies mid-capture
+HOTKEY = os.environ.get("NESA_HOTKEY", "alt+n")  # global show/hide; "" turns it off
 
 CSS = b"""
 window.nesa { background: transparent; }
@@ -422,12 +425,13 @@ class Chat(Gtk.Window):
         hdr.pack_start(titles, True, True, 0)
         close = Gtk.Button(label="✕")
         close.get_style_context().add_class("iconbtn")
+        close.set_tooltip_text("Hide (Esc)")
         close.set_valign(Gtk.Align.CENTER)
         close.connect("clicked", lambda *_: self.hide())
         hdr.pack_end(close, False, False, 0)
         new = Gtk.Button(label="+")
         new.get_style_context().add_class("iconbtn")
-        new.set_tooltip_text("New chat")
+        new.set_tooltip_text("New chat (Ctrl+T)")
         new.set_valign(Gtk.Align.CENTER)
         new.connect("clicked", lambda *_: self.app.new_chat())
         hdr.pack_end(new, False, False, 0)
@@ -553,6 +557,8 @@ class Chat(Gtk.Window):
                 self._zoom(-1)
             elif k in (Gdk.KEY_0, Gdk.KEY_KP_0):
                 self._zoom(0)
+            elif k in (Gdk.KEY_t, Gdk.KEY_T):
+                self.app.new_chat()  # the draft in the input stays
             else:
                 return False
             return True
@@ -630,6 +636,12 @@ class App:
         self.capture_list = []    # windows named in the last probe reply, by index
         self.capture_hidden = []
         self.capture_timer = None
+        self.hotkey = None
+        if HOTKEY:
+            try:
+                self.hotkey = Hotkey(HOTKEY, self.summon_or_hide)
+            except (OSError, ValueError) as e:
+                print(f"hotkey off: {e}", file=sys.stderr, flush=True)
 
     def _on_backend(self, msg):
         t = msg.get("type")
@@ -694,15 +706,30 @@ class App:
         self.backend = Backend(self._on_backend)
 
     def toggle_chat(self):
+        """Bubble click: visible -> hide, hidden -> show."""
         if self.chat.get_visible():
             self.chat.hide()
-            return
-        self.chat.place_near(self.bubble)
-        self.chat.show()
-        self.chat.present()
+        else:
+            self.show_chat()
+
+    def summon_or_hide(self, time=Gdk.CURRENT_TIME):
+        """Hotkey: focused -> hide; hidden or behind something -> show and focus the input."""
+        gw = self.chat.get_window()
+        if self.chat.get_visible() and gw and gw.get_xid() == self.hotkey.focused_xid():
+            self.chat.hide()
+        else:
+            self.show_chat(time)
+
+    def show_chat(self, time=Gdk.CURRENT_TIME):
+        if not self.chat.get_visible():
+            self.chat.place_near(self.bubble)
+            self.chat.show()
+        self.chat.present_with_time(time)
         self.chat.input.grab_focus()
 
     def quit(self):
+        if self.hotkey:
+            self.hotkey.close()
         self.bubble.hide()
         self.chat.hide()
         self.backend.stop(Gtk.main_quit)

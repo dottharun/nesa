@@ -119,15 +119,25 @@ xdotool key ctrl+a BackSpace
 eval "$(xdotool getwindowgeometry --shell "$C")"
 xdotool mousemove $((X+WIDTH-6-14-24-8-12)) $((Y+6+12+14)) click 1; sleep 0.3
 import -window root "$OUT/3b-newchat.png"
-SID2=$SID
-for _ in $(seq 1 40); do
-  sleep 0.5
-  xdotool mousemove $((X+6+16+60)) $((Y+6+12+11)) click 1; sleep 0.1
-  SID2=$(xclip -o -selection clipboard 2>/dev/null)
-  [ "$SID2" != "$SID" ] && break
-done
+# polls the session chip until the id changes; sets SID2
+wait_new_sid() {
+  SID2=$SID
+  for _ in $(seq 1 40); do
+    sleep 0.5
+    xdotool mousemove $((X+6+16+60)) $((Y+6+12+11)) click 1; sleep 0.1
+    SID2=$(xclip -o -selection clipboard 2>/dev/null)
+    [ "$SID2" != "$SID" ] && break
+  done
+}
+wait_new_sid
 echo "      new chat session: $SID2"
 check "new chat gives a new session id" '[ "$SID2" != "$SID" ] && echo "$SID2" | grep -Eq "^[0-9a-f-]{36}$"'
+SID=$SID2
+
+# Ctrl+T: same as "+"
+xdotool key ctrl+t
+wait_new_sid
+check "Ctrl+T gives a new session id" '[ "$SID2" != "$SID" ] && echo "$SID2" | grep -Eq "^[0-9a-f-]{36}$"'
 SID=$SID2
 
 if [ "${NESA_E2E_PROMPT:-0}" = 1 ]; then
@@ -165,6 +175,20 @@ fi
 
 xdotool key Escape; sleep 0.3
 check "Esc hides chat" '! xdotool search --onlyvisible --name "^nesa$" >/dev/null'
+
+# global hotkey: hidden -> shown + focused, focused -> hidden; also with NumLock on
+visible() { xdotool search --onlyvisible --name '^nesa$' >/dev/null; }
+check "hotkey grabbed" '! grep -q "hotkey off" "$OUT/app.err"'
+xdotool key alt+n; sleep 0.4
+C=$(xdotool search --onlyvisible --name '^nesa$' | head -1)
+check "Alt+n shows chat" '[ -n "$C" ]'
+check "Alt+n focuses chat" '[ "$(xdotool getwindowfocus)" = "$C" ]'
+xdotool key alt+n; sleep 0.3
+check "Alt+n on focused chat hides it" '! visible'
+xdotool key Num_Lock alt+n; sleep 0.4
+check "Alt+n works with NumLock on" 'visible'
+xdotool key alt+n Num_Lock; sleep 0.3
+check "Alt+n hides with NumLock on" '! visible'
 
 BE=$(pgrep -P $APP node)
 T2=$(date +%s%N); kill -TERM $APP; wait $APP

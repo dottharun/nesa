@@ -7,6 +7,7 @@ A floating pi assistant for X11/i3. Text first, then screenshots, then full comp
 ```
 nesa                    launcher
 ui/nesa.py              GTK3 + cairo: bubble, chat card, JSONL client       (python3, no deps)
+ui/hotkey.py            global hotkey (Alt+n): XGrabKey via ctypes libX11, own X connection on the GLib loop
 ui/transcript.py        WebKit view bridge: python <-> web/app.js, link opening, copy
 ui/web/                 transcript page: app.js, style.css, vendor/{marked,highlight,mermaid}
 backend/agent.mjs       pi SDK: one AgentSession, JSONL over stdin/stdout    (node, uses installed pi)
@@ -45,7 +46,8 @@ Protocol: see README.md (How it works).
 - [x] justfile: start/stop/restart/status/logs/run; `just start` is single instance
 - [ ] single instance inside the app too (socket), so a second `./nesa` just toggles the chat
 - [ ] i3 autostart: `exec --no-startup-id ~/personal/nesa/nesa`
-- [ ] global hotkey to toggle the chat: i3 `bindsym $mod+a exec ...` that pokes the running instance
+- [x] global hotkey: Alt+n grabbed by nesa itself (`ui/hotkey.py`, ctypes XGrabKey, NumLock/CapsLock variants),
+      focused -> hide, else show + focus input; `NESA_HOTKEY` to change; Ctrl+T in chat = new chat
 - [ ] remember bubble position across restarts (~/.config/nesa/state.json)
 - [ ] new chat button (`/new` -> fresh session); for now each launch is a new pi session
 - [ ] extension UI requests (ctx.ui.confirm/select/input) shown as inline cards. These no-op today

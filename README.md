@@ -21,6 +21,7 @@ Running `just start` twice won't give you two bubbles. The second call does noth
 
 | Action | Does |
 |---|---|
+| Alt+n (anywhere) | open the chat and focus the input; if it's focused already, hide it |
 | drag bubble | move it |
 | click bubble | open / hide chat |
 | right-click bubble | menu: Open chat, Quit nesa |
@@ -28,7 +29,7 @@ Running `just start` twice won't give you two bubbles. The second call does noth
 | drag chat edges / corners | resize the chat |
 | Ctrl+= / Ctrl+- / Ctrl+0 | font bigger / smaller / reset |
 | click the session id (next to "nesa") | copy it; `pi --session <id>` from `~/personal/nesa-works` opens the same session in the CLI |
-| + (header, next to ✕) | new chat: fresh pi session, old one is saved and closed |
+| + (header, next to ✕) / Ctrl+T | new chat: fresh pi session, old one is saved and closed. What you typed stays |
 | Enter | send |
 | Shift+Enter | new line |
 | Esc / ✕ | hide chat (the conversation stays) |
@@ -37,6 +38,8 @@ Running `just start` twice won't give you two bubbles. The second call does noth
 | ▸ line | expand thinking / tool calls / compaction summary |
 
 The bubble spins while pi is working, so you can hide the chat and keep an eye on it anyway.
+
+Alt+n is grabbed by nesa itself (`ui/hotkey.py`), so there's nothing to add to your i3 config. It works only while nesa runs. If something else holds the combo already, an i3 `bindsym $mod+n` for example, the log says `hotkey off: alt+n: already bound by another client` and the rest of nesa runs normally. Pick another combo with `NESA_HOTKEY`.
 
 ## What the chat shows
 
@@ -138,6 +141,7 @@ Env overrides:
 | `NESA_CWD` | `~/personal/nesa-works` | agent working dir (tools, project context, `screenshots/`); created if missing |
 | `NESA_LOG` | `~/personal/nesa-works/logs/nesa.log` | log file for `just start` |
 | `NESA_PI_SDK` | installed release | path to pi-coding-agent `dist/index.js` |
+| `NESA_HOTKEY` | `alt+n` | global show/hide. Modifiers `ctrl shift alt super`, key is an X keysym name (`n`, `space`, `Home`, `F1`). Empty turns it off |
 | `NESA_CU` | on if installed | `0` turns computer use off |
 
 ## Test
