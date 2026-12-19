@@ -568,7 +568,29 @@ class Chat(Gtk.Window):
         if ev.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not ev.state & Gdk.ModifierType.SHIFT_MASK:
             self._send()
             return True
+        if ev.state & Gdk.ModifierType.CONTROL_MASK and ev.keyval in (Gdk.KEY_w, Gdk.KEY_W):
+            self._delete_word_back()
+            return True
         return False
+
+    def _delete_word_back(self):
+        """unix-word-rubout: eat whitespace before the cursor, then the non-whitespace run."""
+        buf = self.input.get_buffer()
+        if buf.delete_selection(True, True):
+            return
+        end = buf.get_iter_at_mark(buf.get_insert())
+        start = end.copy()
+        if start.starts_line():  # at line start: just join with the previous line
+            start.backward_char()
+        else:
+            for want_space in (True, False):
+                while not start.starts_line():
+                    prev = start.copy()
+                    prev.backward_char()
+                    if prev.get_char().isspace() != want_space:
+                        break
+                    start = prev
+        buf.delete_interactive(start, end, True)
 
     def _send_or_stop(self):
         buf = self.input.get_buffer()
