@@ -76,7 +76,8 @@ Protocol: see README.md (How it works).
 - [ ] multi-screen (Zaphod) and non-24-bit roots are rejected with an error; fine for now
 - [ ] camera button and hotkey: `maim -s` (region) or `maim -i $(xdotool getactivewindow)` -> base64 -> `prompt.images`
 - [x] hide bubble and card while capturing (done for the tool; reuse for the button)
-- [ ] thumbnail preview in the input box before sending; paste image from clipboard (`xclip -t image/png -o`)
+- [x] paste image from clipboard: saved to `$NESA_CWD/pastes/`, path inserted in the input
+- [ ] thumbnail preview in the input box before sending
 - [ ] backend: `session.prompt(text, { images })`
 
 ## Phase 3: computer use

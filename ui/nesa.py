@@ -10,6 +10,7 @@ import os
 import signal
 import sys
 import warnings
+from datetime import datetime
 
 import cairo
 
@@ -28,6 +29,10 @@ warnings.filterwarnings("ignore", category=DeprecationWarning, message=".*set_wm
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BACKEND = os.path.join(ROOT, "backend", "agent.mjs")
+
+# same default as backend/agent.mjs
+CWD = os.path.abspath(os.environ.get("NESA_CWD") or os.path.expanduser("~/personal/nesa-works"))
+PASTES = os.path.join(CWD, "pastes")  # images pasted into the input
 
 BUBBLE = 56          # px, bubble diameter
 DRAG_SLOP = 4        # px of motion before a press becomes a drag
@@ -451,6 +456,7 @@ class Chat(Gtk.Window):
         self.input.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
         self.input.set_accepts_tab(False)
         self.input.connect("key-press-event", self._on_input_key)
+        self.input.connect("paste-clipboard", self._on_paste)
         in_scroll = Gtk.ScrolledWindow()
         in_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         in_scroll.set_propagate_natural_height(True)
@@ -572,6 +578,31 @@ class Chat(Gtk.Window):
             self._delete_word_back()
             return True
         return False
+
+    def _on_paste(self, view):
+        """Clipboard image -> file in PASTES, its path goes into the input. Text pastes as usual."""
+        cb = view.get_clipboard(Gdk.SELECTION_CLIPBOARD)
+        if cb.wait_is_text_available():
+            return
+        sel = cb.wait_for_contents(Gdk.Atom.intern("image/png", False))
+        png = sel.get_data() if sel else None
+        if not png:
+            return
+        view.stop_emission_by_name("paste-clipboard")
+        path = os.path.join(PASTES, datetime.now().strftime("%Y-%m-%d_%H-%M-%S-%f")[:-3] + ".png")
+        try:
+            os.makedirs(PASTES, exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(png)
+        except OSError as e:
+            self.transcript.error("Could not save the pasted image", str(e))
+            return
+        buf = view.get_buffer()
+        buf.delete_selection(True, True)
+        prev = buf.get_iter_at_mark(buf.get_insert())
+        glued = prev.backward_char() and not prev.get_char().isspace()
+        buf.insert_interactive_at_cursor(f"{' ' if glued else ''}{path} ", -1, True)
+        view.scroll_mark_onscreen(buf.get_insert())
 
     def _delete_word_back(self):
         """unix-word-rubout: eat whitespace before the cursor, then the non-whitespace run."""

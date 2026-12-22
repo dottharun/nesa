@@ -53,6 +53,10 @@ Model error                           red card (a retried one folds into the log
 
 Only messages show by default. Thinking, tool calls and results, bash runs and anything new pi adds later land in one collapsed line per stretch, with counts and failures in the title. Bookkeeping entries (model or thinking-level changes, labels, usage, system prompt) stay hidden, as in pi.
 
+## Pasting images
+
+Ctrl+V with an image on the clipboard (Ctrl+Shift+Print in i3, for example) saves it to `pastes/<date>_<time>.png` under the agent's cwd and puts the file path in the input. Pi opens it with its `read` tool. If the clipboard also has text, the text is pasted.
+
 ## Screenshot tool
 
 The agent has a `screenshot` tool. It grabs the whole screen (all monitors), and the model sees the image. A copy is saved to `screenshots/<date>_<time>.png` under the agent's cwd (`~/personal/nesa-works/screenshots/`).
@@ -139,7 +143,7 @@ Env overrides:
 
 | Var | Default | |
 |---|---|---|
-| `NESA_CWD` | `~/personal/nesa-works` | agent working dir (tools, project context, `screenshots/`); created if missing |
+| `NESA_CWD` | `~/personal/nesa-works` | agent working dir (tools, project context, `screenshots/`, `pastes/`); created if missing |
 | `NESA_LOG` | `~/personal/nesa-works/logs/nesa.log` | log file for `just start` |
 | `NESA_PI_SDK` | installed release | path to pi-coding-agent `dist/index.js` |
 | `NESA_HOTKEY` | `alt+n` | global show/hide. Modifiers `ctrl shift alt super`, key is an X keysym name (`n`, `space`, `Home`, `F1`). Empty turns it off |

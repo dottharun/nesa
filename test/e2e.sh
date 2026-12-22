@@ -8,7 +8,7 @@ OUT=${OUT:-/tmp/nesa-e2e}
 mkdir -p "$OUT"
 export DISPLAY=$D
 export NESA_CWD="$OUT/works"  # test screenshots and agent files stay out of ~/personal/nesa-works
-rm -rf "$NESA_CWD/screenshots"
+rm -rf "$NESA_CWD/screenshots" "$NESA_CWD/pastes"
 fail=0
 check() { if eval "$2"; then echo "ok    $1"; else echo "FAIL  $1"; fail=1; fi; }
 
@@ -113,6 +113,19 @@ import -window root "$OUT/3-copied.png"
 SID=$(xclip -o -selection clipboard 2>/dev/null)
 echo "      clipboard: $SID"
 check "click copies session id" 'echo "$SID" | grep -Eq "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"'
+xdotool key ctrl+a BackSpace
+
+# paste: an image becomes a file and its path lands in the input; text still pastes as text
+input_text() { xdotool key ctrl+a ctrl+c; sleep 0.3; xclip -o -selection clipboard 2>/dev/null; }
+xclip -selection clipboard -t image/png -i "$OUT/1-chat.png" >/dev/null 2>&1
+xdotool type --delay 5 'see'; xdotool key ctrl+v; sleep 0.5
+import -window root "$OUT/3a-paste.png"
+PASTED=$(ls "$NESA_CWD"/pastes/*.png 2>/dev/null | head -1)
+check "pasted image saved unchanged" '[ -n "$PASTED" ] && cmp -s "$PASTED" "$OUT/1-chat.png"'
+check "pasted image path in the input" '[ "$(input_text)" = "see $PASTED " ]'
+printf %s "$SID" | xclip -selection clipboard >/dev/null 2>&1
+xdotool key ctrl+a BackSpace ctrl+v; sleep 0.3
+check "text still pastes as text" '[ "$(input_text)" = "$SID" ]'
 xdotool key ctrl+a BackSpace
 
 # new chat: "+" left of the close button starts a fresh session
