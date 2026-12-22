@@ -114,6 +114,7 @@ ui/nesa.py (GTK3) ──JSONL stdin──▶ backend/agent.mjs ── pi SDK (cr
 
 - `ui/nesa.py` draws the bubble and the chat card, and starts the backend as a child process.
 - `backend/agent.mjs` holds one pi session. It loads extensions, skills and context the way the CLI does. On stdin EOF it disposes the session and exits.
+- i3 never reads `.zshrc`, so `backend/agent.mjs` sets what pi needs from it: `PI_WEB_TOOLS_SEARCH_PROVIDER=keenable` and `PI_TELEMETRY=0` (unless already set), and `PATH` as zsh has it. Nothing else is imported.
 - `backend/transcript.mjs` turns pi's own session entries (what gets written to the `.jsonl`) into one generic item shape. There is no per-tool or per-event code, so new tools and entry types show up without changes. Every string is size-capped here.
 - `backend/screenshot.mjs` + `backend/x11.mjs` run the screenshot tool: a raw X11 client, DAMAGE-driven hiding of nesa, and a PNG encoder.
 - `ui/web/app.js` places items with one table (message, error, note, divider, collapsed group). Rendering runs in WebKit's process, so even a huge reply can't freeze the window.

@@ -10,6 +10,7 @@
 //      {"type":"status","text"|null}        what pi is doing now, from any *_start event
 //      {"type":"error","title","message"}  failures outside the transcript (prompt rejected, mapping bug)
 
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -17,6 +18,25 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { captureScreen } from "./screenshot.mjs";
 import { clip, itemsOfEntry, itemsOfMessage, textOf } from "./transcript.mjs";
+
+// --- environment -----------------------------------------------------------------------
+// i3 starts nesa without running .zshrc, so what pi needs from there is set here, before the SDK loads.
+process.env.PI_WEB_TOOLS_SEARCH_PROVIDER ??= "keenable"; // websearch has no default provider
+process.env.PI_TELEMETRY ??= "0";
+process.env.PATH = shellPath() ?? process.env.PATH;
+
+/** PATH as a new terminal has it (about 0.1 s). setsid: an interactive zsh would grab the tty of `just run`. */
+function shellPath() {
+	const mark = "--nesa-path--"; // rc files may print things before it
+	const r = spawnSync("setsid", ["-w", "zsh", "-ic", `print -rn -- "${mark}$PATH"`], {
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "ignore"],
+		timeout: 3000,
+	});
+	const path = r.stdout?.split(mark)[1];
+	if (!path) process.stderr.write(`shell PATH off: ${r.error?.message ?? `zsh exit ${r.status}`}\n`);
+	return path || undefined;
+}
 
 // Use the pi the user already runs, so extensions, skills, auth and settings match the CLI.
 const agentDir = join(homedir(), ".pi", "agent");
